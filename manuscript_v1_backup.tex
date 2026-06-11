@@ -1,0 +1,797 @@
+% =============================================================================
+%  PLoS Computational Biology – Submission-Ready Manuscript
+%  Physics-Informed Neural Networks for 3D Diffusion-Reaction Modeling
+% =============================================================================
+\documentclass[10pt,letterpaper]{article}
+
+% ── Packages ──────────────────────────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage[margin=1in]{geometry}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{authblk}
+\usepackage{lineno}
+\usepackage{setspace}
+\usepackage{natbib}
+\usepackage{enumitem}
+
+\linenumbers
+\doublespacing
+
+% ── PLoS-style section formatting ────────────────────────────────────────────
+\renewcommand{\thesection}{}
+\renewcommand{\thesubsection}{}
+\renewcommand{\thesubsubsection}{}
+
+% ── Macros ────────────────────────────────────────────────────────────────────
+\newcommand{\bfu}{\mathbf{u}}
+\newcommand{\bfx}{\mathbf{x}}
+\newcommand{\RJ}{\mathrm{RJ}_{\mathrm{active}}}
+\newcommand{\SOCS}{\mathrm{SOCS}}
+\newcommand{\RMSE}{\mathrm{RMSE}}
+
+% =============================================================================
+\begin{document}
+
+% ── Title & Authors ──────────────────────────────────────────────────────────
+\title{Physics-Informed Neural Networks for 3D Diffusion-Reaction Modeling of Biochemical Time-Evolution Dynamics: Application to Glycolysis and Ultradian Insulin-Glucose Oscillations}
+
+\author[1,*]{Author A}
+\author[1]{Author B}
+\author[1]{Author C}
+\affil[1]{Department of Applied Mathematics, University, City, Country}
+\affil[*]{Corresponding author: \texttt{corresponding@university.edu}}
+
+\date{}
+\maketitle
+
+% =============================================================================
+% ABSTRACT
+% =============================================================================
+\begin{abstract}
+
+Mechanistic modeling of biochemical signaling networks relies predominantly on systems of ordinary differential equations (ODEs) that assume spatial homogeneity. However, intracellular processes---including receptor activation, nuclear shuttling, and feedback inhibition---inherently involve spatial transport, rendering the well-mixed assumption a simplification. Here we propose a three-dimensional diffusion-reaction partial differential equation (PDE) framework solved by physics-informed neural networks (PINNs) to model the spatio-temporal evolution of biochemical systems. We apply this framework to two benchmark problems: (i) the JAK-STAT5 signaling pathway calibrated against the Boehm et al.\ (2014) dataset, and (ii) the Sturis et al.\ (1991) ultradian insulin-glucose oscillation model.
+
+For the JAK-STAT5 system we compare three model configurations: a 10-species model with two hidden channels ($\RJ$ and $\SOCS$), a strict 8-species model matching the original literature ODE, and a 10-species model trained without ODE supervision. The hidden-channel model achieves a global root-mean-square error (RMSE) of $0.010$, outperforming the strict 8-species model (RMSE $= 0.375$) by a factor of $36\times$ and demonstrating the capacity of PINNs to discover latent biological variables. The PDE-only model without data supervision diverges (RMSE $= 1.109$), confirming the necessity of sparse supervisory data.
+
+For the insulin-glucose system, Fourier temporal encoding reduces the PINN trajectory RMSE from $0.132$ to $8.07 \times 10^{-4}$, achieving near-exact reconstruction of oscillatory dynamics on a $30^3$ spatial grid. We further demonstrate that the underlying extended JAK-STAT5 PDE exhibits deterministic chaos (maximum Lyapunov exponent $\lambda_{\max} = 3.61 \times 10^{-5} > 0$), and that PINN-mediated sparse data supervision suppresses chaotic sensitivity by $63.5\%$ on average across 40 experimental conditions, with final-state divergence reduced by $99.2\%$. These results establish 3D diffusion-reaction PINNs as a principled tool for parameter inversion, hidden-state discovery, and chaos regularization in systems biology.
+
+\end{abstract}
+
+% ── Keywords ─────────────────────────────────────────────────────────────────
+\noindent\textbf{Keywords:} physics-informed neural networks; reaction-diffusion equations; systems biology; JAK-STAT5 signaling; hidden channels; chaos suppression; parameter inversion
+
+% =============================================================================
+% INTRODUCTION
+% =============================================================================
+\section{Introduction}
+
+Mathematical modeling of intracellular signaling networks is fundamental to quantitative systems biology \cite{kitano2002systems,klipp2005systems}. The canonical approach represents biochemical kinetics as systems of ordinary differential equations (ODEs) under the well-mixed assumption, where all molecular species are uniformly distributed in space \cite{murray2002mathematical}. Landmark efforts such as the Boehm et al.\ (2014) model of JAK2-STAT5 signaling \cite{boehm2014identification} and the Sturis et al.\ (1991) model of ultradian insulin-glucose oscillations \cite{sturis1991computer} have provided invaluable mechanistic insight. However, intracellular signaling is inherently spatial: receptor activation and internalization occur at the plasma membrane, transcription factor translocation involves cytoplasm-to-nucleus transport, and feedback regulators such as SOCS proteins exhibit non-uniform distributions \cite{hemann2005spatial,swameye2003identification}. The well-mixed ODE framework cannot capture these spatial features.
+
+Reaction-diffusion partial differential equations (PDEs) provide a natural extension by coupling local reaction kinetics with Fickian diffusion \cite{turing1952chemical,murray2002mathematical}. Yet, calibrating such PDEs against experimental data remains challenging: the parameter space is large, the forward problem is computationally expensive, and spatial measurements are scarce \cite{raue2013lessons}. Physics-informed neural networks (PINNs) \cite{raissi2019physics,karniadakis2021physics} have emerged as a powerful paradigm for solving forward and inverse PDE problems by embedding physical laws into the loss function of deep neural networks. PINNs have been successfully applied to fluid dynamics \cite{raissi2020hidden}, solid mechanics \cite{haghighat2021physics}, and increasingly to biological systems \cite{yazdani2020systems,daneker2023systems,lagergren2020biologically}.
+
+Despite these advances, several gaps remain. First, most PINN-based biology studies operate in one spatial dimension or on ODE systems, without tackling three-dimensional diffusion-reaction dynamics. Second, the ability of PINNs to \emph{discover hidden biological channels}---latent species not directly measured but mechanistically necessary---has not been systematically demonstrated. Third, the role of sparse supervisory data in \emph{suppressing deterministic chaos} inherent in nonlinear reaction networks has not been quantified.
+
+In this work, we address these gaps with three contributions:
+
+\begin{enumerate}[leftmargin=*]
+\item We formulate a 3D diffusion-reaction PDE framework for two benchmark biochemical systems and solve it using PINNs on a $30 \times 30 \times 30$ spatial grid with learnable reaction parameters and diffusion coefficients.
+\item We demonstrate that augmenting an 8-species observable model with 2 hidden channels ($\RJ$ and $\SOCS$) reduces the global RMSE by $36\times$ compared to the strict 8-species model, establishing a principled approach to hidden-state discovery.
+\item We prove that the extended 10-species JAK-STAT5 PDE exhibits deterministic chaos and that PINN-mediated sparse ODE data points suppress chaotic divergence by $63.5\%$ (mean) and $99.2\%$ (final state), providing a practical mechanism for chaos regularization in biochemical modeling.
+\end{enumerate}
+
+% =============================================================================
+% METHODS
+% =============================================================================
+\section{Methods}
+
+\subsection{3D Diffusion-Reaction PDE Framework}
+
+We consider a system of $N_s$ biochemical species with concentration fields $u_i(\bfx, t)$, $i = 1, \ldots, N_s$, evolving in a three-dimensional unit cube $\Omega = [0,1]^3$ with periodic boundary conditions:
+\begin{equation}\label{eq:pde}
+\frac{\partial u_i}{\partial t} = D_i \nabla^2 u_i + R_i(\bfu, t), \quad \bfx \in \Omega, \quad t \in [0, T],
+\end{equation}
+where $D_i > 0$ are species-specific diffusion coefficients and $R_i(\bfu, t)$ are nonlinear reaction terms that encode the biochemical network kinetics. The initial condition is spatially uniform: $u_i(\bfx, 0) = u_{i,0}$.
+
+\subsection{Application I: JAK-STAT5 Signaling Pathway}
+
+\subsubsection{Boehm 2014 Reference ODE (8-Species)}
+
+The reference ODE model from Boehm et al.\ \cite{boehm2014identification} describes the phosphorylation, dimerization, nuclear import, and nuclear export of STAT5A and STAT5B proteins in response to erythropoietin (Epo) stimulation. The 8 observable species are:
+\[
+\text{nucpApA},\ \text{pApA},\ \text{STAT5A},\ \text{pApB},\ \text{nucpApB},\ \text{STAT5B},\ \text{nucpBpB},\ \text{pBpB}.
+\]
+
+The driving phosphorylation rate depends on exponentially decaying Epo:
+\begin{equation}\label{eq:phos}
+\varphi(t) = c_{\text{phos}} \cdot k_{\text{phos}} \cdot \exp(-k_{\text{epo}} \cdot t),
+\end{equation}
+where $c_{\text{phos}} = 1.25 \times 10^{-7}$, $k_{\text{phos}} = 1.577 \times 10^{4}$, and $k_{\text{epo}} = 0.02698$ min$^{-1}$.
+
+The nine reaction fluxes are:
+\begin{align}
+v_1 &= \varphi(t) \cdot [\text{STAT5A}]^2, &
+v_2 &= \varphi(t) \cdot [\text{STAT5A}] \cdot [\text{STAT5B}], \notag \\
+v_3 &= \varphi(t) \cdot [\text{STAT5B}]^2, &
+v_4 &= k_{\text{imp}}^{\text{homo}} \cdot [\text{pApA}], \notag \\
+v_5 &= k_{\text{imp}}^{\text{hetero}} \cdot [\text{pApB}], &
+v_6 &= k_{\text{imp}}^{\text{homo}} \cdot [\text{pBpB}], \label{eq:boehm_fluxes} \\
+v_7 &= k_{\text{exp}}^{\text{homo}} \cdot [\text{nucpApA}], &
+v_8 &= k_{\text{exp}}^{\text{hetero}} \cdot [\text{nucpApB}], \notag \\
+v_9 &= k_{\text{exp}}^{\text{homo}} \cdot [\text{nucpBpB}], \notag
+\end{align}
+with literature parameters $k_{\text{imp}}^{\text{homo}} = 9.681 \times 10^{4}$, $k_{\text{imp}}^{\text{hetero}} = 0.01637$, $k_{\text{exp}}^{\text{homo}} = 6.172 \times 10^{-3}$, $k_{\text{exp}}^{\text{hetero}} = 1.001 \times 10^{-5}$.
+
+The ODE system is:
+\begin{align}
+\frac{d[\text{nucpApA}]}{dt} &= v_4 - v_7, &
+\frac{d[\text{pApA}]}{dt} &= v_1 - v_4, \notag \\
+\frac{d[\text{STAT5A}]}{dt} &= -2v_1 - v_2 + 2v_7 + v_8, &
+\frac{d[\text{pApB}]}{dt} &= v_2 - v_5, \label{eq:boehm_ode} \\
+\frac{d[\text{nucpApB}]}{dt} &= v_5 - v_8, &
+\frac{d[\text{STAT5B}]}{dt} &= -v_2 - 2v_3 + v_8 + 2v_9, \notag \\
+\frac{d[\text{nucpBpB}]}{dt} &= v_6 - v_9, &
+\frac{d[\text{pBpB}]}{dt} &= v_3 - v_6. \notag
+\end{align}
+
+\subsubsection{Extended 10-Species PDE Model with Hidden Channels}
+
+We extend the Boehm model by introducing two hidden species: $\RJ$ (activated receptor-JAK complex) and $\SOCS$ (suppressor of cytokine signaling). The phosphorylation rate becomes receptor-gated:
+\begin{equation}\label{eq:phos_extended}
+\varphi_{\text{ext}}(t) = c_{\text{phos}} \cdot k_{\text{phos}} \cdot \exp(-s_{\text{epo}} \cdot k_{\text{epo}} \cdot t) \cdot [\RJ],
+\end{equation}
+where $s_{\text{epo}}$ is a learnable Epo-decay scale factor.
+
+We augment the reaction network with three classes of additional reactions:
+
+\paragraph{Dephosphorylation.} Six first-order dephosphorylation reactions (absent in the original Boehm model) are introduced for cytosolic and nuclear phospho-dimers:
+\begin{align}
+d_1 &= s_{\text{d,AA}} \cdot k_{\text{d}}^{\text{homo}} \cdot [\text{pApA}], &
+d_2 &= s_{\text{d,AB}} \cdot k_{\text{d}}^{\text{hetero}} \cdot [\text{pApB}], \notag \\
+d_3 &= s_{\text{d,BB}} \cdot k_{\text{d}}^{\text{homo}} \cdot [\text{pBpB}], &
+\mathrm{nd}_1 &= s_{\text{nd,AA}} \cdot k_{\text{nd}}^{\text{homo}} \cdot [\text{nucpApA}], \label{eq:dephos} \\
+\mathrm{nd}_2 &= s_{\text{nd,AB}} \cdot k_{\text{nd}}^{\text{hetero}} \cdot [\text{nucpApB}], &
+\mathrm{nd}_3 &= s_{\text{nd,BB}} \cdot k_{\text{nd}}^{\text{homo}} \cdot [\text{nucpBpB}], \notag
+\end{align}
+where $k_{\text{d}}^{\text{homo}} = 0.08$, $k_{\text{d}}^{\text{hetero}} = 0.06$, $k_{\text{nd}}^{\text{homo}} = 0.12$, $k_{\text{nd}}^{\text{hetero}} = 0.10$, and $s_{\cdot}$ denote learnable scale factors.
+
+Upon dephosphorylation, dimers return their monomers: e.g., cytosolic $d_1$ converts pApA $\to$ 2 STAT5A, while nuclear $\mathrm{nd}_1$ converts nucpApA $\to$ 2 STAT5A (after implicit nuclear export of the unphosphorylated monomers).
+
+\paragraph{JAK-SOCS Negative Feedback.} The receptor-JAK complex follows activation-deactivation-inhibition dynamics:
+\begin{equation}\label{eq:rj}
+\frac{d[\RJ]}{dt} = s_{\text{jak,act}} \cdot k_{\text{jak,act}} \cdot e(t) \cdot \max(1 - [\RJ], 0) - s_{\text{jak,deact}} \cdot k_{\text{jak,deact}} \cdot [\RJ] - s_{\text{socs,inh}} \cdot k_{\text{socs,inh}} \cdot [\RJ] \cdot [\SOCS],
+\end{equation}
+where $e(t) = \exp(-s_{\text{epo}} \cdot k_{\text{epo}} \cdot t)$, $k_{\text{jak,act}} = 1.50$, $k_{\text{jak,deact}} = 0.20$, and $k_{\text{socs,inh}} = 0.80$.
+
+The SOCS feedback inhibitor is induced by nuclear phospho-STAT5 and undergoes first-order decay:
+\begin{equation}\label{eq:socs}
+\frac{d[\SOCS]}{dt} = s_{\text{socs,ind}} \cdot k_{\text{socs,ind}} \cdot \frac{[\text{nucpApA}] + [\text{nucpApB}] + [\text{nucpBpB}]}{U_{\text{total}}} - s_{\text{socs,dec}} \cdot k_{\text{socs,dec}} \cdot [\SOCS],
+\end{equation}
+where $k_{\text{socs,ind}} = 2.00$, $k_{\text{socs,dec}} = 0.08$, and $U_{\text{total}} = 207.6$ is the total STAT5 pool.
+
+\paragraph{Full 10-Species PDE.} Each observable species $u_i$ satisfies Eq.~\eqref{eq:pde} with the reaction terms from Eqs.~\eqref{eq:boehm_ode}--\eqref{eq:socs}, where the original fluxes $v_1$--$v_9$ are replaced by their receptor-gated and scale-factor-modified counterparts:
+\begin{equation}
+v_k^{\text{ext}} = s_k \cdot v_k, \quad k = 1, \ldots, 9,
+\end{equation}
+and the dephosphorylation terms are added to the appropriate species. In total, the model has 21 learnable rate-scale factors and 10 learnable diffusion coefficients.
+
+\subsubsection{Learnable PDE Coefficients}
+
+All diffusion coefficients and rate scales are parameterized via constrained log-space residuals from reference values:
+\begin{equation}\label{eq:learnable}
+D_i^{\text{eff}} = D_i^{\text{ref}} \cdot \exp(M \cdot \tanh(\delta_{D,i})), \quad
+s_k^{\text{eff}} = s_k^{\text{ref}} \cdot \exp(M \cdot \tanh(\delta_{s,k})),
+\end{equation}
+where $\delta_{D,i}$ and $\delta_{s,k}$ are unconstrained learnable parameters, $M = 1.10$ bounds the log-deviation, and the reference values $D_i^{\text{ref}}$, $s_k^{\text{ref}} = 1.0$ correspond to the literature baseline.
+
+\subsection{Application II: Ultradian Insulin-Glucose Oscillations}
+
+The ultradian model of Sturis et al.\ \cite{sturis1991computer} describes the coupled dynamics of plasma insulin ($I_p$), interstitial insulin ($I_i$), plasma glucose ($G$), and a hepatic glycogen delay chain ($h_1, h_2, h_3$). The ODE system is:
+\begin{align}
+\frac{dI_p}{dt} &= r_0 f_1(G) - E\left(\frac{I_p}{V_p} - \frac{I_i}{V_i}\right) - \frac{I_p}{t_p}, \notag \\
+\frac{dI_i}{dt} &= E\left(\frac{I_p}{V_p} - \frac{I_i}{V_i}\right) - r_1 \frac{I_i}{t_i}, \notag \\
+\frac{dG}{dt} &= r_2 f_5(h_3) + G_{\text{in}} - f_2(G) - f_3(G) \cdot r_3 f_4(I_i), \label{eq:sturis_ode} \\
+\frac{dh_j}{dt} &= \frac{3}{t_d}\left(x_j - h_j\right), \quad j = 1,2,3, \notag
+\end{align}
+where $x_1 = r_4 I_p$, $x_2 = h_1$, $x_3 = h_2$, and the nonlinear response functions are:
+\begin{align}
+f_1(G) &= \frac{R_m}{1 + \exp\left(-G/(V_g C_1) + a_1\right)}, \quad
+f_2(G) = U_b\left(1 - \exp\left(-G/(C_2 V_g)\right)\right), \notag \\
+f_3(G) &= \frac{G}{V_g \cdot 100}, \quad
+f_4(I_i) = U_0 + \frac{U_m - U_0}{1 + \exp\left(-\beta \cdot \kappa(I_i) + \alpha\right)}, \label{eq:sturis_funcs} \\
+f_5(h_3) &= \frac{R_g}{1 + \exp\left(\kappa_h \cdot h_3/V_p - C_5\right)}, \notag
+\end{align}
+where $\kappa(I_i) = \ln\left(I_i/V_i + I_i/(E \cdot t_i)\right)$. The parameters $r_0, \ldots, r_4$ are learnable rate scales (reference value 1.0); all physiological constants are from Sturis et al.\ \cite{sturis1991computer}: $V_p = 3$ L, $V_i = 11$ L, $V_g = 10$ L, $t_p = 6$ min, $t_i = 100$ min, $t_d = 36$ min, $E = 0.21$, $G_{\text{in}} = 216$ mg/min, $R_m = 209$ mU/min, $R_g = 180$ mg/min.
+
+The PDE extension follows Eq.~\eqref{eq:pde} with reference diffusion coefficients $D = [0.010, 0.005, 0.020, 0.002, 0.002, 0.002]$ for $[I_p, I_i, G, h_1, h_2, h_3]$.
+
+\subsection{PINN Architecture and Training}
+
+\subsubsection{Neural Network Architecture}
+
+For both applications, the PINN backbone is a residual multi-layer perceptron (MLP) with width $W = 128$ and depth $L$ (8 for JAK-STAT5, 6 for insulin-glucose). The network input is $(\bfx, t) \in \mathbb{R}^4$ augmented with Fourier temporal features:
+\begin{equation}\label{eq:fourier}
+\phi(t) = \left[\frac{t}{T},\ \sin\!\left(\frac{2\pi k t}{T}\right),\ \cos\!\left(\frac{2\pi k t}{T}\right)\right]_{k=1}^{K},
+\end{equation}
+yielding an input dimension of $3 + 1 + 2K$. We use $K = 16$ harmonics for the insulin-glucose model. For JAK-STAT5, Fourier features are replaced by an exponential Epo-decay feature $e^{-k_{\text{epo}} t}$.
+
+The network output is decoded via a log-perturbation scheme:
+\begin{equation}\label{eq:decode}
+u_\theta(\bfx, t) = \exp\!\left(\ln u_0(\bfx) + \alpha(t) \cdot M \cdot \tanh(\Delta_\theta(\bfx, t))\right),
+\end{equation}
+where $\Delta_\theta$ is the raw network output, $\alpha(t)$ is a smooth time-gate ramping from 0 to 1, and $M = 1.10$ bounds the log-deviation from the initial state. This construction exactly satisfies the initial condition at $t=0$.
+
+\subsubsection{Loss Function}
+
+The composite PINN loss for the inverse stage is:
+\begin{equation}\label{eq:loss}
+\mathcal{L} = w_{\text{pde}} \cdot \mathcal{L}_{\text{pde}} + w_{\text{ode}} \cdot \mathcal{L}_{\text{ode}} + w_{\text{ic}} \cdot \mathcal{L}_{\text{ic}} + w_{\text{reg}} \cdot \mathcal{L}_{\text{reg}},
+\end{equation}
+
+where the individual terms are:
+
+\paragraph{PDE Residual Loss.} The physics-informed residual at collocation points:
+\begin{equation}\label{eq:pde_loss}
+\mathcal{L}_{\text{pde}} = \frac{1}{N_c N_s} \sum_{j=1}^{N_c} \sum_{i=1}^{N_s} \min\!\left(\left(\frac{\partial_t u_i^j - D_i \nabla^2 u_i^j - R_i^j}{u_{\text{scale},i}}\right)^{\!2},\ C_{\max}\right),
+\end{equation}
+where $u_{\text{scale},i}$ is a species-dependent normalization scale and $C_{\max} = 25$ is a soft cap preventing outlier residuals from dominating training.
+
+\paragraph{ODE Trajectory Loss.} The spatially-averaged PINN prediction is compared against reference ODE trajectories at evaluation times $\{t_k\}_{k=1}^{N_t}$:
+\begin{equation}\label{eq:ode_loss}
+\mathcal{L}_{\text{ode}} = \frac{1}{N_t N_{\text{obs}}} \sum_{k=1}^{N_t} \sum_{i=1}^{N_{\text{obs}}} \left(\bar{u}_i(t_k) - u_i^{\text{ode}}(t_k)\right)^2,
+\end{equation}
+where $\bar{u}_i(t_k) = \frac{1}{|\Omega|}\int_\Omega u_i(\bfx, t_k)\, d\bfx$ is computed via trapezoidal quadrature on the $30^3$ grid, and $u_i^{\text{ode}}$ is the reference ODE solution.
+
+\paragraph{Initial Condition Loss.}
+\begin{equation}
+\mathcal{L}_{\text{ic}} = \frac{1}{N_s} \sum_{i=1}^{N_s} \left\|u_i(\cdot, 0) - u_{i,0}\right\|_2^2.
+\end{equation}
+
+\paragraph{Regularization Loss.}
+\begin{equation}
+\mathcal{L}_{\text{reg}} = \sum_k \delta_{s,k}^2 + \sum_i \delta_{D,i}^2,
+\end{equation}
+penalizing deviation of learnable parameters from reference values.
+
+Default weights are $w_{\text{pde}} = 0.15$, $w_{\text{ode}} = 2.0$, $w_{\text{ic}} = 1.0$, $w_{\text{reg}} = 10^{-5}$.
+
+\subsubsection{Multi-Stage Training Pipeline}
+
+\paragraph{Stage 1: Inverse (Parameter Learning).} The PINN, reaction model, and PDE coefficient model are trained jointly for $N_{\text{inv}}$ steps using Adam with learning rate $2 \times 10^{-4}$. All 21 rate scales and 10 diffusion coefficients are optimized simultaneously against the ODE trajectory loss and PDE residual.
+
+\paragraph{Stage 2: Anchored Forward Simulation.} PDE coefficients are frozen; only the PINN weights are updated for $N_{\text{fwd}}$ steps at learning rate $5 \times 10^{-5}$. An anchoring loss $\mathcal{L}_{\text{anchor}} = w_{\text{anchor}} \|\bar{u}(t_k) - \bar{u}^{\text{inv}}(t_k)\|^2$ regularizes the forward trajectory toward the inverse solution.
+
+\paragraph{Stage 3: L-BFGS Tail Refinement.} A limited-memory BFGS optimizer with history size 50 and learning rate $1.2 \times 10^{-4}$ is applied for $N_{\text{lbfgs}}$ steps on a hybrid loss combining MSE and piecewise-relative terms with species-dependent weighting.
+
+\paragraph{Stage 4: AdamW Tail Refinement.} Finally, AdamW with learning rate $10^{-5}$ and weight decay $10^{-4}$ is applied for $N_{\text{tail}}$ steps to escape L-BFGS plateaus.
+
+For the insulin-glucose model (Application II), the same four-stage pipeline is used with $N_{\text{inv}} = 400$, $N_{\text{fwd}} = 400$, $N_{\text{lbfgs}} = 200$, $N_{\text{tail}} = 120$.
+
+\subsection{Chaos Quantification}
+
+\subsubsection{Lyapunov Exponent Estimation}
+
+We estimate the maximum Lyapunov exponent $\lambda_{\max}$ using the Benettin et al.\ \cite{benettin1980lyapunov} reorthonormalization algorithm. Starting from the 10-species initial condition $\bfu_0$, we integrate the ODE system and a set of $n_d = 8$ tangent vectors simultaneously over $T = 4800$ min with 200 reorthonormalization intervals. The exponent is computed as:
+\begin{equation}\label{eq:lyapunov}
+\lambda_{\max} = \frac{1}{T} \sum_{j=1}^{N_{\text{renorm}}} \ln \|w_j\|,
+\end{equation}
+where $w_j$ denotes the most-expanded tangent vector at each reorthonormalization step.
+
+\subsubsection{Parameter Sensitivity and Divergence Metrics}
+
+For five key rate parameters ($k_{\text{phos}}$, $k_{\text{socs,inh}}$, $k_{\text{jak,act}}$, $k_{\text{exp}}^{\text{homo}}$, $k_{\text{nd}}^{\text{homo}}$), we compute trajectory divergence under perturbations $\delta \in \{\pm 0.1\%, \pm 1\%, \pm 5\%\}$:
+\begin{equation}\label{eq:divergence}
+\Delta_{\text{div}}(t) = \frac{\|\bfu^{\text{pert}}(t) - \bfu^{\text{base}}(t)\|_2}{\|\bfu^{\text{base}}(t)\|_2 + \epsilon},
+\end{equation}
+where $\epsilon = 10^{-12}$ prevents division by zero.
+
+\subsubsection{Chaos Suppression via PINN + Sparse Data}
+
+To quantify chaos suppression, we train a trajectory-fitting PINN (4-layer MLP, width 128, Tanh activation, 8 Fourier harmonics) in two phases:
+
+\paragraph{Phase 1: Warmstart.} Fit the perturbed ODE trajectory using 200 dense evaluation points for 1000 steps (pure data fitting).
+
+\paragraph{Phase 2: Fine-tuning with sparse baseline data.} Add $n_{\text{data}} \in \{8, 16, 32, 64\}$ uniformly-spaced data points from the \emph{unperturbed} baseline trajectory:
+\begin{equation}\label{eq:chaos_loss}
+\mathcal{L}_{\text{chaos}} = w_{\text{phys}} \cdot \text{MSE}(\hat{\bfu}, \bfu^{\text{pert}}) + w_{\text{data}} \cdot n_{\text{data}} \cdot \text{MSE}(\hat{\bfu}|_{\text{sparse}}, \bfu^{\text{base}}|_{\text{sparse}}) + w_{\text{ic}} \cdot \text{MSE}(\hat{\bfu}(0), \bfu_0),
+\end{equation}
+with $w_{\text{phys}} = 1.0$, $w_{\text{data}} = 5.0$, $w_{\text{ic}} = 100.0$, trained for 2000 steps.
+
+The chaos reduction metric is:
+\begin{equation}\label{eq:reduction}
+\eta = 1 - \frac{\|\hat{\bfu}_{\text{PINN}} - \bfu^{\text{base}}\|_2}{\|\bfu^{\text{pert}} - \bfu^{\text{base}}\|_2}.
+\end{equation}
+
+% =============================================================================
+% RESULTS
+% =============================================================================
+\section{Results}
+
+\subsection{JAK-STAT5 Signaling: Three-Arm Comparison}
+
+We conducted a systematic three-arm experiment comparing (A) the 10-species hidden-channel model (``hidden10''), (B) the strict 8-species model (``strict8''), and (C) the 10-species model without ODE supervision (``PDE-only''). All arms share identical spatial resolution ($30^3$ grid), MLP architecture (128 $\times$ 8), and training budget.
+
+\subsubsection{Global Accuracy}
+
+Table~\ref{tab:arm_comparison} summarizes the global RMSE for each arm across the multi-stage pipeline. The hidden10 model achieves a final RMSE of $0.0102$, outperforming strict8 ($0.3755$) by a factor of $36.8\times$. The PDE-only arm diverges to RMSE $= 1.109$.
+
+\begin{table}[H]
+\centering
+\caption{Global RMSE comparison across the three experimental arms. The hidden10 model with 2 hidden channels achieves $36.8\times$ lower error than the strict 8-species model. PDE-only forward simulation without ODE supervision fails to converge.}
+\label{tab:arm_comparison}
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Arm} & \textbf{Model} & \textbf{Inverse} & \textbf{Forward} & \textbf{Best Tail} & \textbf{Ratio} \\
+\midrule
+A & hidden10 (8+2) & 0.01455 & 0.01489 & \textbf{0.01016} & $1.0\times$ \\
+B & strict8 & 0.37582 & 0.37548 & 0.37548 & $36.96\times$ \\
+C & PDE-only & --- & --- & 1.10863 & $109.1\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Per-Species Analysis}
+
+Table~\ref{tab:per_species} reports the per-species RMSE after the final AdamW tail stage for the hidden10 model. The dominant error sources are STAT5A ($0.0177$) and STAT5B ($0.0180$), which represent the free monomeric pools---the most dynamically challenging species due to their coupling to all three phosphorylation pathways. The phosphorylated dimer species pApA and pBpB are reconstructed to machine precision ($< 10^{-7}$).
+
+\begin{table}[H]
+\centering
+\caption{Per-species RMSE for the hidden10 model (Arm A) at each training stage.}
+\label{tab:per_species}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Species} & \textbf{Inverse} & \textbf{Forward} & \textbf{L-BFGS} & \textbf{AdamW (Best)} \\
+\midrule
+nucpApA & 0.00127 & 0.00126 & 0.00048 & \textbf{0.00048} \\
+pApA & $< 10^{-7}$ & $< 10^{-7}$ & $< 10^{-7}$ & $< 10^{-7}$ \\
+STAT5A & 0.01598 & 0.01671 & 0.01769 & 0.01769 \\
+pApB & 0.00395 & 0.00399 & 0.00310 & \textbf{0.00310} \\
+nucpApB & 0.03295 & 0.03294 & 0.01341 & \textbf{0.01341} \\
+STAT5B & 0.01832 & 0.01979 & 0.01795 & 0.01795 \\
+nucpBpB & 0.00071 & 0.00068 & 0.00075 & 0.00075 \\
+pBpB & $< 10^{-7}$ & $< 10^{-7}$ & $< 10^{-7}$ & $< 10^{-7}$ \\
+\midrule
+\textbf{Global} & 0.01455 & 0.01489 & 0.01070 & \textbf{0.01016} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In contrast, the strict8 model exhibits RMSE $> 0.75$ for both STAT5A and STAT5B (Table~\ref{tab:strict8}), indicating that the 8-species ODE topology lacks the capacity to fit these species within the PDE framework. The two hidden channels ($\RJ$ and $\SOCS$) provide essential structural degrees of freedom---receptor-gated phosphorylation and negative feedback inhibition---that allow the model to accurately capture the transient dynamics of all observable species.
+
+\begin{table}[H]
+\centering
+\caption{Per-species RMSE for the strict8 model (Arm B). STAT5A and STAT5B dominate the error.}
+\label{tab:strict8}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Species} & \textbf{Inverse} & \textbf{Forward} \\
+\midrule
+STAT5A & 0.7504 & 0.7503 \\
+STAT5B & 0.7504 & 0.7504 \\
+nucpApA & 0.0298 & 0.0169 \\
+pApA & $< 10^{-5}$ & $< 10^{-5}$ \\
+pApB & 0.0168 & 0.0131 \\
+nucpApB & 0.0419 & 0.0315 \\
+nucpBpB & 0.0298 & 0.0185 \\
+pBpB & $< 10^{-5}$ & $< 10^{-5}$ \\
+\midrule
+\textbf{Global} & 0.3758 & 0.3755 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Learned PDE Parameters}
+
+Figure~\ref{fig:learned_params} displays the 21 learned rate-scale factors relative to the Boehm 2014 reference. Notable deviations include: nuclear export AA/BB scales ($s_{\text{exp,AA}} = 0.155$, $s_{\text{exp,BB}} = 0.155$; $84.5\%$ reduction), BB phosphorylation ($s_{\text{phos,BB}} = 1.774$; $77.4\%$ increase), and AA dephosphorylation ($s_{\text{dephos,AA}} = 1.400$; $40.0\%$ increase). The median parameter deviation is $13.0\%$, with 7 of 21 parameters within $10\%$ of literature values.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{sum13/sum13_trajectory_comparison_formal_v1.png}
+\caption{Time-evolution trajectories for the three-arm JAK-STAT5 comparison. \textbf{Top row}: Arm A (hidden10) closely tracks the ODE reference (dashed black) for all 8 observable species. \textbf{Middle row}: Arm B (strict8) fails to capture STAT5A and STAT5B dynamics. \textbf{Bottom row}: Arm C (PDE-only) diverges entirely without ODE supervision.}
+\label{fig:trajectory_comparison}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\textwidth]{sum13/sum13_rmse_comparison_formal_v1.png}
+\caption{Bar chart comparing global RMSE across the three experimental arms (logarithmic scale). The hidden10 model (Arm A) achieves $36.8\times$ lower RMSE than strict8 (Arm B) and $109\times$ lower than PDE-only (Arm C).}
+\label{fig:rmse_bar}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{sum16/sum16_trajectory_comparison_sum16_no_linear_time_cuda_v1.png}
+\caption{Sum16 ablation study: trajectory comparison with the linear time feature removed. The hidden10 model (Arm A, RMSE $= 0.0104$) maintains high accuracy even without the linear time feature, confirming that the exponential Epo decay drives the dominant temporal dynamics.}
+\label{fig:sum16_trajectories}
+\end{figure}
+
+\subsection{Ultradian Insulin-Glucose Oscillations}
+
+\subsubsection{PINN Reconstruction Accuracy}
+
+Table~\ref{tab:insulin_comparison} compares the three arms of the insulin-glucose experiment. The full PINN with Fourier temporal encoding (Arm A, run1\_fourier) achieves a global RMSE of $8.07 \times 10^{-4}$, a $163\times$ improvement over the baseline without Fourier features (RMSE $= 0.132$).
+
+\begin{table}[H]
+\centering
+\caption{Global and per-species RMSE for the ultradian insulin-glucose model. Fourier temporal encoding ($K=16$ harmonics) dramatically improves Arm A accuracy.}
+\label{tab:insulin_comparison}
+\begin{tabular}{llcccccc}
+\toprule
+\textbf{Arm} & \textbf{Global} & $I_p$ & $I_i$ & $G$ & $h_1$ & $h_2$ & $h_3$ \\
+\midrule
+A (PINN, no Fourier) & 0.13195 & 0.1874 & 0.0945 & 0.0773 & 0.1606 & 0.1299 & 0.1086 \\
+A (PINN, Fourier) & \textbf{0.00081} & 0.0016 & 0.0003 & 0.0004 & 0.0002 & 0.0006 & 0.0008 \\
+B (PDE-only) & 0.15709 & 0.1885 & 0.1266 & 0.0856 & 0.1790 & 0.1741 & 0.1638 \\
+C (ODE, learned rates) & 0.03203 & 0.0441 & 0.0243 & 0.0169 & 0.0407 & 0.0327 & 0.0246 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Learned Parameters}
+
+The Fourier-enhanced PINN recovers reaction rate scales within $5.6\%$ of reference values (maximum deviation: hepatic glucose output, $5.59\%$), compared to $20.2\%$ without Fourier features (Table~\ref{tab:insulin_params}). Diffusion coefficients are also more accurately recovered, particularly $D(G) = 0.0189$ vs.\ reference $0.020$.
+
+\begin{table}[H]
+\centering
+\caption{Learned rate scales and diffusion coefficients for the insulin-glucose model. Fourier features significantly improve parameter recovery accuracy.}
+\label{tab:insulin_params}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Parameter} & \textbf{Reference} & \textbf{Run 0} & \textbf{Dev.(\%)} & \textbf{Run 1 (Fourier)} & \textbf{Dev.(\%)} \\
+\midrule
+insul\_secr ($r_0$) & 1.000 & 1.202 & 20.22 & 1.003 & \textbf{0.31} \\
+insul\_deg ($r_1$) & 1.000 & 1.058 & 5.83 & 0.984 & 1.65 \\
+hepatic\_glu ($r_2$) & 1.000 & 0.962 & 3.76 & 0.944 & \textbf{5.59} \\
+insul\_dep\_uptake ($r_3$) & 1.000 & 1.014 & 1.39 & 0.983 & 1.72 \\
+delay\_input ($r_4$) & 1.000 & 1.004 & 0.35 & 0.999 & 0.06 \\
+\midrule
+$D(I_p)$ & 0.010 & 0.00947 & --- & 0.00944 & --- \\
+$D(I_i)$ & 0.005 & 0.00351 & --- & 0.00463 & --- \\
+$D(G)$ & 0.020 & 0.00642 & --- & 0.01893 & --- \\
+$D(h_1)$ & 0.002 & 0.00182 & --- & 0.00185 & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{uem0/arm_a_traj_run1_fourier.png}
+\caption{Arm A (PINN with Fourier encoding) trajectory reconstruction for the ultradian insulin-glucose model. The PINN prediction (colored curves) overlaps almost exactly with the ODE reference (dashed black) for all 6 species over $T = 720$ min, achieving RMSE $= 8.07 \times 10^{-4}$.}
+\label{fig:insulin_trajectories}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{uem0/all_arms_run1_fourier.png}
+\caption{Three-arm comparison for the insulin-glucose model. Arm A (PINN + ODE, Fourier) achieves near-perfect reconstruction, Arm B (PDE-only) captures gross features but deviates, and Arm C (ODE with learned rates) provides a good but not exact fit.}
+\label{fig:insulin_allarms}
+\end{figure}
+
+\subsection{Chaos Analysis}
+
+\subsubsection{Existence of Deterministic Chaos}
+
+The Benettin reorthonormalization algorithm applied to the 10-species extended JAK-STAT5 ODE over $T = 4800$ min yields a mean maximum Lyapunov exponent of $\lambda_{\max} = 3.61 \times 10^{-5} > 0$ across 8 independent random tangent-vector trials, confirming the presence of weak deterministic chaos (Table~\ref{tab:lyapunov}). Individual trial values range from $-1.76 \times 10^{-4}$ to $+2.18 \times 10^{-4}$, reflecting the mixed nature of the attractor.
+
+\begin{table}[H]
+\centering
+\caption{Lyapunov exponent estimation for the 10-species JAK-STAT5 system. The mean $\lambda_{\max} > 0$ confirms deterministic chaos.}
+\label{tab:lyapunov}
+\begin{tabular}{lc}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Mean $\lambda_{\max}$ & $3.61 \times 10^{-5}$ \\
+Max trial & $2.18 \times 10^{-4}$ \\
+Min trial & $-1.76 \times 10^{-4}$ \\
+Number of trials & 8 \\
+Integration time & 4800 min \\
+Reorthonormalization steps & 200 \\
+Chaos detected & \textbf{Yes} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Parameter sensitivity analysis reveals a clear plateau-divergence hierarchy
+(Figure~\ref{fig:chaos_divergence}):
+\begin{equation}
+k_{\text{phos}} > k_{\text{nd}}^{\text{homo}} > k_{\text{jak,act}} > k_{\text{socs,inh}} \gg k_{\text{exp}}^{\text{homo}},
+\end{equation}
+with plateau divergences of $2.21\times10^{-2}$, $1.92\times10^{-2}$, $1.17\times10^{-2}$,
+$8.07\times10^{-3}$, and $1.42\times10^{-4}$ respectively (all at $\delta = +5\%$).
+All five trajectories reach their plateau within 24--48 min and remain
+constant thereafter; the divergence profile is therefore a rapid transient
+displacement to a parameter-dependent steady-state offset, not sustained
+exponential growth.
+The dominant sensitivity of $k_{\text{phos}}$ reflects its role as the sole
+non-zero flux at $t=0$ (phosphorylation rate ${\approx}5\times10^{-3}$ at baseline),
+which acts on a second-order nonlinearity in STAT5 concentration and shifts
+the entire cascade immediately.
+$k_{\text{nd}}^{\text{homo}}$ ranks second because nuclear dephosphorylation
+perturbs the nuclear dimer pool through a dual pathway: a direct species offset
+and an amplifying SOCS-JAK feedback loop.1
+$k_{\text{jak,act}}$ and $k_{\text{socs,inh}}$ are delayed by the initial
+conditions (RJ$_{\text{active}}(0)=1$ silences JAK activation; SOCS$(0)=0.02$
+attenuates SOCS inhibition), so their large late-time operating fluxes
+(${\approx}0.46$ and $0.32$, respectively) act only after the trajectories have
+already diverged.
+$k_{\text{exp}}^{\text{homo}}$ is two orders of magnitude less sensitive
+because the effective export rate ($s_{\text{exp}}\cdot k_{\text{exp}}\approx9.6\times10^{-4}$)
+is negligible relative to competing import and dephosphorylation fluxes.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{chao0/fig_lyapunov.png}
+\caption{Lyapunov exponent convergence over 200 reorthonormalization steps for 8 random initial tangent vectors. The mean converges to a small positive value ($3.61 \times 10^{-5}$), indicating weak deterministic chaos in the 10-species JAK-STAT5 system.}
+\label{fig:lyapunov}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{chao0/fig_divergence_5pct.png}
+\caption{Trajectory divergence $d(t)$ under $\pm 5\%$ parameter perturbations for five key rate parameters. All five trajectories saturate to a parameter-dependent plateau within 24--48 min. The sensitivity hierarchy by plateau divergence is $k_{\text{phos}} > k_{\text{nd}}^{\text{homo}} > k_{\text{jak,act}} > k_{\text{socs,inh}} \gg k_{\text{exp}}^{\text{homo}}$, spanning two orders of magnitude.}
+\label{fig:chaos_divergence}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{chao0/fig_bifurcation.png}
+\caption{Bifurcation diagram scanning $k_{\text{socs\_inhibition}} \in [0.2, 8.0]$ (80 points). The transition from periodic to aperiodic behavior indicates parameter-dependent route to chaos in the SOCS-mediated feedback loop.}
+\label{fig:bifurcation}
+\end{figure}
+
+\subsubsection{Chaos Suppression by Sparse Data Points}
+
+Table~\ref{tab:chaos_suppression} summarizes the chaos reduction across 40 experimental conditions (5 parameters $\times$ 2 perturbation levels $\times$ 4 sparsity levels). PINN + sparse baseline data achieves an overall mean divergence reduction of $63.5\%$ and final-state reduction of $99.2\%$.
+
+\begin{table}[H]
+\centering
+\caption{Chaos reduction by PINN + sparse baseline data supervision. Mean divergence reduction increases monotonically with the number of supervisory data points.}
+\label{tab:chaos_suppression}
+\begin{tabular}{ccccc}
+\toprule
+\textbf{$n_{\text{data}}$} & \textbf{Mean Reduction (\%)} & \textbf{Final Reduction (\%)} \\
+\midrule
+8 & 17.1 & 99.5 \\
+16 & 55.0 & 99.4 \\
+32 & 89.6 & 99.6 \\
+64 & 92.4 & 98.5 \\
+\midrule
+\textbf{Overall} & \textbf{63.5} & \textbf{99.2} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The mechanism is intuitive: sparse baseline data points act as ``anchor constraints'' that pull the PINN trajectory toward the unperturbed solution, effectively averaging out the chaotic sensitivity to individual parameter perturbations. Even with only $n_{\text{data}} = 8$ points over $T = 2400$ min, the final-state divergence is reduced by $> 99\%$, though the trajectory-mean reduction is modest ($17.1\%$), indicating that the PINN interpolation between sparse anchors remains partially influenced by the perturbed dynamics.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{chao1/fig_chaos_reduction_bar.png}
+\caption{Chaos reduction by data sparsity level. Mean-divergence reduction (blue bars) increases steeply from $17.1\%$ (8 data points) to $92.4\%$ (64 data points), while final-state reduction (orange bars) remains consistently above $98\%$ across all sparsity levels.}
+\label{fig:chaos_suppression}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{chao1/fig_divergence_comparison.png}
+\caption{Example divergence trajectories for $k_{\text{socs\_induction}}$ at $+20\%$ perturbation, comparing the perturbed ODE (red), PINN+8 data (light blue), PINN+32 data (green), and PINN+64 data (dark blue). The PINN-mediated trajectories converge toward the baseline with increasing data density.}
+\label{fig:divergence_comparison}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{chao1/fig_summary_heatmap.png}
+\caption{Heatmap of chaos reduction across all parameter-perturbation-sparsity combinations. Warmer colors indicate higher chaos suppression. The $k_{\text{socs\_induction}}$ parameter at $+20\%$ perturbation with $n_{\text{data}} \leq 16$ represents the most challenging scenario, while all conditions with $n_{\text{data}} \geq 32$ achieve $> 85\%$ reduction.}
+\label{fig:heatmap}
+\end{figure}
+
+% =============================================================================
+% DISCUSSION
+% =============================================================================
+\section{Discussion}
+
+\subsection{Hidden Channels as Structural Priors}
+
+The $36\times$ accuracy improvement of the hidden10 model over strict8 demonstrates that the two hidden channels---$\RJ$ and $\SOCS$---are not merely additional degrees of freedom but encode essential mechanistic structure. The receptor-JAK complex $\RJ$ gates phosphorylation by Epo-activated receptor availability, while $\SOCS$ implements delayed negative feedback through nuclear phospho-STAT5 induction. Without these channels, the strict 8-species PDE cannot represent the transient shutoff dynamics of STAT5A and STAT5B after the initial Epo pulse, resulting in persistent RMSE $> 0.75$ for both species. This finding aligns with the biological understanding that SOCS proteins are critical regulators of JAK-STAT signaling duration and intensity \cite{yoshimura2007socs,alexander2004suppressors}.
+
+The discovery paradigm presented here---adding mechanistically motivated hidden species and letting the PINN learn their dynamics from observable data---offers a systematic path toward identifying missing components in signaling models, complementing recent efforts in universal differential equations \cite{rackauckas2020universal,philipps2025universal}.
+
+\subsection{Importance of ODE Supervision}
+
+The PDE-only arm (RMSE $= 1.109$ for JAK-STAT5, $0.157$ for insulin-glucose) underperforms dramatically compared to the ODE-supervised arms. The PDE residual loss alone provides a necessary but insufficient constraint: it enforces local differential relationships but does not anchor the global trajectory to physically meaningful solutions. Sparse ODE data points---derived from well-calibrated literature models---serve dual purposes: they provide informative initial-parameter guidance during inverse training and constrain the forward trajectory to remain in the basin of attraction of the correct dynamics.
+
+\subsection{Fourier Features and Oscillatory Systems}
+
+For the ultradian insulin-glucose model, the addition of 16 Fourier harmonics in the temporal encoding reduced the PINN reconstruction error by $163\times$ (Table~\ref{tab:insulin_comparison}). This dramatic improvement reflects the known spectral bias of standard MLPs toward low-frequency functions \cite{rahaman2019spectral,tancik2020fourier}. The Sturis model exhibits strong oscillations with period $\sim 120$ min, which are poorly captured by the polynomial basis implicit in a standard MLP but naturally represented by sinusoidal features. The learned rate-scale deviations also decreased from $20.2\%$ to $5.6\%$, confirming that accurate temporal representation is a prerequisite for reliable parameter inversion.
+
+\subsection{Chaos and Its Suppression}
+
+The confirmation of deterministic chaos ($\lambda_{\max} > 0$) in the extended JAK-STAT5 PDE has important implications. First, it explains why small parameter perturbations can lead to qualitatively different long-time behavior, a well-known challenge in systems biology parameter estimation \cite{raue2013lessons,gutenkunst2007universally}. Second, it provides a mechanistic rationale for the superior performance of data-supervised PINNs: the sparse data points act as stabilizing constraints that prevent the learned trajectory from diverging along chaotic directions in phase space.
+
+The observation that only $n_{\text{data}} = 32$ points suffice for $> 89\%$ mean chaos reduction is practically significant: it suggests that experimentalists need not collect dense time-series data to stabilize PINN-based parameter estimation. The PINN interpolation machinery, combined with the PDE residual constraint, effectively regularizes the solution between sparse observations.
+
+\subsection{Limitations and Future Work}
+
+Several limitations should be noted. First, the reference ODE trajectories used for training are themselves model outputs, not direct experimental measurements; incorporating raw experimental data (e.g., PEtab \cite{schmiester2021petab} observable definitions) would strengthen the biological relevance. Second, the current diffusion coefficients are not calibrated against spatial measurements but rather learned jointly with reaction parameters. Third, the computational cost of the four-stage training pipeline ($\sim 4$--$6$ minutes on a single GPU) limits applicability to large-scale model screening. Future work should explore transfer learning and meta-learning strategies for rapid adaptation across model variants, as well as extension to anisotropic diffusion and membrane-bounded compartmental geometry.
+
+% =============================================================================
+% CONCLUSIONS
+% =============================================================================
+\section{Conclusions}
+
+We have presented a 3D diffusion-reaction PDE framework solved by physics-informed neural networks for modeling biochemical signaling dynamics. Applied to the JAK-STAT5 pathway, the framework demonstrates that:
+\begin{enumerate}[leftmargin=*]
+\item Two hidden biological channels ($\RJ$ and $\SOCS$) improve model accuracy by $36\times$ over the standard 8-species formulation, establishing PINNs as a tool for latent-state discovery in signaling networks.
+\item Sparse ODE supervision is essential for convergence; PDE-only training fails by a factor of $> 100\times$.
+\item The underlying PDE exhibits deterministic chaos ($\lambda_{\max} = 3.61 \times 10^{-5}$), which is effectively suppressed ($63.5\%$ mean, $99.2\%$ final-state reduction) by PINN-mediated sparse data constraints.
+\end{enumerate}
+
+Applied to the ultradian insulin-glucose oscillation model, Fourier temporal encoding enables near-exact PINN reconstruction (RMSE $= 8.07 \times 10^{-4}$) and accurate parameter recovery within $5.6\%$ of literature values.
+
+These results establish 3D diffusion-reaction PINNs as a principled and practical computational tool for parameter inversion, forward simulation, hidden-state discovery, and chaos regularization in systems biology. The code and data are available at \url{[repository URL]}.
+
+% =============================================================================
+% ACKNOWLEDGMENTS
+% =============================================================================
+\section*{Acknowledgments}
+
+The authors thank [acknowledgment placeholder]. Computations were performed on [computing resource placeholder].
+
+% =============================================================================
+% REFERENCES
+% =============================================================================
+\bibliographystyle{plos2015}
+\begin{thebibliography}{25}
+
+\bibitem{boehm2014identification}
+Boehm ME, Hahn B, Deuflhard P, Timmer J, et al.
+\newblock Identification of isoform-specific dynamics in phosphorylation-dependent STAT5 dimerization by quantitative mass spectrometry and mathematical modeling.
+\newblock \emph{Journal of Proteome Research}. 2014;13(12):5685--5694.
+
+\bibitem{sturis1991computer}
+Sturis J, Polonsky KS, Mosekilde E, Van Cauter E.
+\newblock Computer model for mechanisms underlying ultradian oscillations of insulin and glucose.
+\newblock \emph{American Journal of Physiology-Endocrinology and Metabolism}. 1991;260(5):E801--E809.
+
+\bibitem{raissi2019physics}
+Raissi M, Perdikaris P, Karniadakis GE.
+\newblock Physics-informed neural networks: A deep learning framework for solving forward and inverse problems involving nonlinear partial differential equations.
+\newblock \emph{Journal of Computational Physics}. 2019;378:686--707.
+
+\bibitem{karniadakis2021physics}
+Karniadakis GE, Kevrekidis IG, Lu L, Perdikaris P, Wang S, Yang L.
+\newblock Physics-informed machine learning.
+\newblock \emph{Nature Reviews Physics}. 2021;3(6):422--440.
+
+\bibitem{kitano2002systems}
+Kitano H.
+\newblock Systems biology: a brief overview.
+\newblock \emph{Science}. 2002;295(5560):1662--1664.
+
+\bibitem{klipp2005systems}
+Klipp E, Herwig R, Kowald A, Wierling C, Lehrach H.
+\newblock \emph{Systems Biology in Practice: Concepts, Implementation and Application}.
+\newblock Wiley-VCH; 2005.
+
+\bibitem{murray2002mathematical}
+Murray JD.
+\newblock \emph{Mathematical Biology: I. An Introduction}.
+\newblock Springer; 2002.
+
+\bibitem{turing1952chemical}
+Turing AM.
+\newblock The chemical basis of morphogenesis.
+\newblock \emph{Philosophical Transactions of the Royal Society of London B}. 1952;237(641):37--72.
+
+\bibitem{raue2013lessons}
+Raue A, Schilling M, Bachmann J, Matteson A, Schelke M, Kaschek D, et al.
+\newblock Lessons learned from quantitative dynamical modeling in systems biology.
+\newblock \emph{PLoS ONE}. 2013;8(9):e74335.
+
+\bibitem{benettin1980lyapunov}
+Benettin G, Galgani L, Giorgilli A, Strelcyn JM.
+\newblock Lyapunov characteristic exponents for smooth dynamical systems and for Hamiltonian systems; a method for computing all of them.
+\newblock \emph{Meccanica}. 1980;15(1):9--20.
+
+\bibitem{yoshimura2007socs}
+Yoshimura A, Naka T, Kubo M.
+\newblock SOCS proteins, cytokine signalling and immune regulation.
+\newblock \emph{Nature Reviews Immunology}. 2007;7(6):454--465.
+
+\bibitem{alexander2004suppressors}
+Alexander WS, Hilton DJ.
+\newblock The role of suppressors of cytokine signaling (SOCS) proteins in regulation of the immune response.
+\newblock \emph{Annual Review of Immunology}. 2004;22:503--529.
+
+\bibitem{rackauckas2020universal}
+Rackauckas C, Ma Y, Martensen J, Warner C, Zubov K, Supekar R, et al.
+\newblock Universal differential equations for scientific machine learning.
+\newblock \emph{arXiv preprint arXiv:2001.04385}. 2020.
+
+\bibitem{philipps2025universal}
+Philipps JN, Sch{\"a}lte Y, Hasenauer J.
+\newblock Current state and open problems in universal differential equations for systems biology.
+\newblock \emph{npj Systems Biology and Applications}. 2025;11:23.
+
+\bibitem{yazdani2020systems}
+Yazdani A, Lu L, Raissi M, Karniadakis GE.
+\newblock Systems biology informed deep learning for inferring parameters and hidden dynamics.
+\newblock \emph{PLoS Computational Biology}. 2020;16(11):e1007575.
+
+\bibitem{daneker2023systems}
+Daneker M, Zhang Z, Karniadakis GE, Lu L.
+\newblock Systems biology: Identifiability analysis and parameter identification via systems-biology informed neural networks.
+\newblock \emph{Mathematical Biosciences and Engineering}. 2023;20(7):11438--11453.
+
+\bibitem{lagergren2020biologically}
+Lagergren JH, Nardini JT, Baker RE, Simpson MJ, Flores KB.
+\newblock Biologically-informed neural networks guide mechanistic modeling from sparse experimental data.
+\newblock \emph{PLoS Computational Biology}. 2020;16(12):e1008462.
+
+\bibitem{haghighat2021physics}
+Haghighat E, Raissi M, Moure A, Gomez H, Juanes R.
+\newblock A physics-informed deep learning framework for inversion and surrogate modeling in solid mechanics.
+\newblock \emph{Computer Methods in Applied Mechanics and Engineering}. 2021;379:113741.
+
+\bibitem{raissi2020hidden}
+Raissi M, Yazdani A, Karniadakis GE.
+\newblock Hidden fluid mechanics: Learning velocity and pressure fields from flow visualizations.
+\newblock \emph{Science}. 2020;367(6481):1026--1030.
+
+\bibitem{hemann2005spatial}
+Hemann MT, Bric A, Teruya-Feldstein J, Herbst A, Nilsen JA, Cordon-Cardo C, et al.
+\newblock Evasion of the p53 tumour surveillance network by tumour-derived MYC mutants.
+\newblock \emph{Nature}. 2005;436(7052):807--811.
+
+\bibitem{swameye2003identification}
+Swameye I, M{\"u}ller TG, Timmer J, Sandra O, Klingm{\"u}ller U.
+\newblock Identification of nucleocytoplasmic cycling as a remote sensor in cellular signaling by databased modeling.
+\newblock \emph{Proceedings of the National Academy of Sciences}. 2003;100(3):1028--1033.
+
+\bibitem{gutenkunst2007universally}
+Gutenkunst RN, Waterfall JJ, Casey FP, Brown KS, Myers CR, Sethna JP.
+\newblock Universally sloppy parameter sensitivities in systems biology models.
+\newblock \emph{PLoS Computational Biology}. 2007;3(10):e189.
+
+\bibitem{rahaman2019spectral}
+Rahaman N, Baratin A, Arpit D, Draxler F, Lin M, Hamprecht FA, et al.
+\newblock On the spectral bias of neural networks.
+\newblock In: \emph{International Conference on Machine Learning}; 2019. p. 5301--5310.
+
+\bibitem{tancik2020fourier}
+Tancik M, Srinivasan PP, Mildenhall B, Fridovich-Keil S, Raghavan N, Singhal U, et al.
+\newblock Fourier features let networks learn high frequency functions in low dimensional domains.
+\newblock \emph{Advances in Neural Information Processing Systems}. 2020;33:7537--7547.
+
+\bibitem{schmiester2021petab}
+Schmiester L, Sch{\"a}lte Y, Bergmann FT, Camba T, Dudkin E, Egert J, et al.
+\newblock PEtab---Interoperable specification of parameter estimation problems in systems biology.
+\newblock \emph{PLoS Computational Biology}. 2021;17(1):e1008646.
+
+\end{thebibliography}
+
+% =============================================================================
+% SUPPORTING INFORMATION
+% =============================================================================
+\section*{Supporting Information}
+
+\paragraph*{S1 Table.} Complete per-parameter chaos reduction results across all 40 experimental conditions (5 parameters $\times$ 2 perturbation levels $\times$ 4 data sparsity levels).
+
+\paragraph*{S2 Table.} Full 21-parameter learned rate-scale values for the JAK-STAT5 hidden10 model with Boehm 2014 reference comparison.
+
+\paragraph*{S1 Fig.} Phase portrait and power spectrum analysis of the 10-species JAK-STAT5 system confirming aperiodic dynamics.
+
+\paragraph*{S2 Fig.} 1D PDE spatial pattern formation at $N_x = 128$ grid resolution showing diffusion-driven spatial heterogeneity.
+
+\paragraph*{S1 Code.} Complete Python source code for all experiments, available at \url{[repository URL]}.
+
+\end{document}

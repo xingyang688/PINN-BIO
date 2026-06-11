@@ -1,0 +1,20 @@
+Learned PDE Parameters
+==================================================
+
+Diffusion:
+  D(Ip) = 0.00947115  (ref=0.010000)
+  D(Ii) = 0.00350849  (ref=0.005000)
+  D(G) = 0.00641841  (ref=0.020000)
+  D(h1) = 0.00182034  (ref=0.002000)
+  D(h2) = 0.00180612  (ref=0.002000)
+  D(h3) = 0.00176589  (ref=0.002000)
+
+Rate scales:
+  insul_secr             = 1.202174  (dev=20.22%)
+  insul_deg              = 1.058257  (dev=5.83%)
+  hepatic_glu            = 0.962450  (dev=3.76%)
+  insul_dep_uptake       = 1.013852  (dev=1.39%)
+  delay_input            = 1.003500  (dev=0.35%)
+  delay_spare            = 1.000000  (dev=0.00%)
+
+Reg = 0.031120

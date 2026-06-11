@@ -1,0 +1,58 @@
+{
+  "model": "10-species STAT5+SOCS (sum16 params)",
+  "species": [
+    "nucpApA",
+    "pApA",
+    "STAT5A",
+    "pApB",
+    "nucpApB",
+    "STAT5B",
+    "nucpBpB",
+    "pBpB",
+    "RJ_active",
+    "SOCS"
+  ],
+  "n_observable": 8,
+  "n_hidden": 2,
+  "T": 2400.0,
+  "n_eval": 2000,
+  "pinn": "4x128 Tanh, 8 Fourier",
+  "warmstart_steps": 1000,
+  "finetune_steps": 2000,
+  "w_phys": 1.0,
+  "w_data": 5.0,
+  "w_ic": 100.0,
+  "perturbed_parameters": [
+    "k_phos",
+    "k_socs_inhibition",
+    "k_jak_activation",
+    "k_socs_induction",
+    "k_nuc_dephos_homo"
+  ],
+  "deltas": [
+    0.05,
+    0.2
+  ],
+  "n_data_levels": [
+    8,
+    16,
+    32,
+    64
+  ],
+  "mean_chaos_reduction_mean": 0.6353439519894994,
+  "mean_chaos_reduction_final": 0.9916270515323731,
+  "reduction_by_ndata": {
+    "8": 0.1711539072354717,
+    "16": 0.5499047985978851,
+    "32": 0.8960763688894934,
+    "64": 0.9242407332351477
+  },
+  "max_ode_divergence": {
+    "k_phos": 0.08589694566001924,
+    "k_socs_inhibition": 0.03077918036988587,
+    "k_jak_activation": 0.043028883778637866,
+    "k_socs_induction": 0.0939850901099849,
+    "k_nuc_dephos_homo": 0.06871924476586584
+  },
+  "wall_time_s": 428.8
+}

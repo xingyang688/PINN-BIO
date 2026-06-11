@@ -1,0 +1,489 @@
+================================================================================
+Neural Network Parameters and Training Methods
+— sum16/, uem0/, chao0/, chao1/
+================================================================================
+
+################################################################################
+1. sum16/ — STAT5 10-Species Reaction-Diffusion PINN (No Linear Time Feature)
+################################################################################
+
+1.1 Biological Model
+--------------------
+Boehm et al. (2014) JAK-STAT5 signaling pathway extended to 10 species:
+  8 observable: nucpApA, pApA, STAT5A, pApB, nucpApB, STAT5B, nucpBpB, pBpB
+  2 hidden:     RJ_active (receptor-JAK complex), SOCS (negative-feedback inhibitor)
+
+PDE form:
+  ∂u_i/∂t = D_i ∇²u_i + R_i(u),   i = 0..9
+  Domain: [0,1]³ with periodic boundary conditions
+  Time horizon: T = 240 min, 16 evaluation time points
+
+Key Boehm 2014 base rate constants:
+  k_phos = 1.57676×10⁴, phos_prefactor = 1.25×10⁻⁷
+  k_imp_homo = 9.68077×10⁴, k_imp_hetero = 0.01637
+  k_exp_homo = 6.17238×10⁻³, k_exp_hetero = 1.00097×10⁻⁵
+  k_dephos_homo = 0.08, k_dephos_hetero = 0.06
+  k_nuc_dephos_homo = 0.12, k_nuc_dephos_hetero = 0.10
+  k_jak_activation = 1.50, k_jak_deactivation = 0.20
+  k_socs_induction = 2.00, k_socs_decay = 0.08, k_socs_inhibition = 0.80
+  total_stat5 = 207.6, ratio = 0.693
+
+Reference diffusion coefficients (10 species):
+  D_nucpApA = 0.001, D_pApA = 0.010, D_STAT5A = 0.030,
+  D_pApB = 0.012,   D_nucpApB = 0.001, D_STAT5B = 0.028,
+  D_nucpBpB = 0.001, D_pBpB = 0.010,
+  D_RJ_active = 0.002, D_SOCS = 0.002
+
+Initial conditions with spatial perturbations:
+  STAT5A(0) ≈ 1.20, STAT5B(0) ≈ 0.95, RJ_active(0) = 1.0, SOCS(0) = 0.02
+  All phosphorylated species start at ~ 0.0
+
+Modification from sum13: the linear time feature (normalized_t = t/T) is zeroed
+out in the reaction model input, while the exponential Epo decay feature
+(epo_drive = exp(-k_epo × t)) is kept.
+
+1.2 Neural Network Architecture — PointwiseMLP3d
+-------------------------------------------------
+Type:           Point-wise MLP (no convolution, no spectral layers)
+Input:          4 channels (x, y, z, t_norm) where t_norm = t / T
+Output:         10 channels (one per species)
+Width:          128 neurons per hidden layer
+Depth:          8 hidden layers
+Activation:     GELU
+Residual:       NONE (plain feedforward MLP)
+Layer Norm:     NONE
+Grid:           30 × 30 × 30 spatial points
+
+Forward pass:
+  1. (B, 4, nx, ny, nz) → permute to (B·nx·ny·nz, 4)
+  2. For each hidden layer: points = GELU( Linear(points) )
+  3. output_layer → (B·nx·ny·nz, 10) → reshape to (B, 10, nx, ny, nz)
+
+State decode (log_perturbation mode for hidden10):
+  u = exp( log(u₀) + α(t) × 1.10 × tanh(Δ_θ + phos_bias) )
+  where α(t) = t_norm^p (power mode, default p = 1.0) is a time gate
+  and 1.10 = max_log_deviation
+
+State decode (absolute_softplus mode for strict8):
+  u = (1 − α) · u₀ + α · ref_scale · softplus(Δ_θ)
+  where α follows the "exp" time-gate: α = expm1(−β·t) / expm1(−β), β = 6.0
+  and max_log_deviation = 4.0
+
+1.3 Learnable PDE Coefficients (LearnablePDECoefficients)
+---------------------------------------------------------
+Diffusion: D_eff = D_ref × exp( M × tanh(δ_diff) ),  M = 2.0
+Rate scales: s_eff = s_ref × exp( M × tanh(δ_rate) ),  M = 2.0
+  where δ_diff and δ_rate are learnable offset parameters (initialized to zero).
+
+Regularization: 0.5 × ( mean(tanh(δ_diff)²) + mean(tanh(δ_rate)²) )
+
+Number of learnable parameters:
+  10 diffusion offset parameters (one per species)
+  21 reaction rate scale parameters:
+    phos_aa, phos_ab, phos_bb (phosphorylation)
+    imp_aa, imp_ab, imp_bb (nuclear import)
+    exp_aa, exp_ab, exp_bb (nuclear export)
+    epo_decay
+    dephos_aa, dephos_ab, dephos_bb (cytosolic dephosphorylation)
+    nuc_dephos_aa, nuc_dephos_ab, nuc_dephos_bb (nuclear dephosphorylation)
+    jak_activation, jak_deactivation (JAK dynamics)
+    socs_induction, socs_decay, socs_inhibition (SOCS feedback)
+
+1.4 PDE Residual Computation
+-----------------------------
+Spatial Laplacian: computed via spectral (FFT) method on periodic grid
+PDE residual = ∂u/∂t − D·∇²u − R(u), normalized by characteristic scale
+Loss: Smooth L1 (Huber) with β = 1.0 and smooth_cap(v, c=25) = c · log1p(v/c)
+Characteristic scale: init_state.mean(dim=spatial).clamp_min(0.05)
+
+1.5 Three-Arm Experiment Design
+---------------------------------
+ARM A — hidden10 (8 observable + 2 hidden species), 4-stage pipeline:
+  Stage 1: Inverse — 320 steps, Adam lr = 2×10⁻⁴
+    ODE supervision weight = 2.0, PDE weight = 0.15, IC weight = 1.0
+    Learns all PDE parameters (diffusion + reaction rates) from ODE samples
+
+  Stage 2: Anchored Forward — 320 steps, Adam lr = 5×10⁻⁵
+    PDE weight = 0.02, trajectory anchor weight = 20.0 (SmoothL1 on amplitude-normalized trajectory)
+    ODE supervision = 0.0, PDE coefficients FROZEN
+    Anchor target = spatial-mean trajectory from Stage 1
+
+  Stage 3: Extended L-BFGS Tail — 200 steps, lr = 1.2×10⁻⁴
+    history_size = 50, line_search = strong_wolfe
+    ODE weight = 4.0, anchor weight = 5.0, PDE weight = 0.02
+    Loss = MSE + piecewise relative Huber (aux_relative_weight = 0.02, relative_transition = 2.0)
+    Species weights: pApA = 1.5, pBpB = 1.5, nucpApB = 2.5, rest = 1.0
+    Species floors: pApA = 5×10⁻³, pBpB = 5×10⁻³, rest = 1×10⁻⁴
+
+  Stage 4: AdamW Refinement — 120 steps, lr = 1×10⁻⁵
+    weight_decay = 1×10⁻⁴, grad_clip = 0.5
+    Cosine annealing schedule (eta_min = lr × 0.1)
+    Same hybrid loss as Stage 3; best model checkpoint retained
+
+ARM B — strict8 (8 species only, no hidden channels), 2-stage pipeline:
+  Stage 1: Inverse — 320 steps (same as Arm A)
+    Uses absolute_softplus state decode, exp time-gate (β = 6.0)
+    max_log_deviation = 4.0
+    boehm_loss_mode = "strict_relative_l2"
+
+  Stage 2: Forward — 320 steps
+    Frozen PDE coefficients, light ODE supervision (weight = 0.5)
+
+ARM C — PDE-only Forward (no ODE supervision), 1-stage:
+  400 steps, lr = 5×10⁻⁵
+  PDE weight = 0.5, IC weight = 5.0
+  ODE supervision weight = 0.0, trajectory anchor = 0.0
+  Uses PDE parameters learned from Arm A inverse stage (frozen)
+
+
+
+################################################################################
+2. uem0/ — Ultradian Endocrine Model (Glucose-Insulin) PINN
+################################################################################
+
+2.1 Biological Model
+--------------------
+Sturis et al. (1991) 6-ODE ultradian endocrine model for glucose-insulin
+oscillations, extended to a 3-D reaction-diffusion PDE system.
+
+Species (6): Ip (plasma insulin), Ii (interstitial insulin), G (plasma glucose),
+             h1, h2, h3 (hepatic glucose-production delay chain)
+
+Sturis 1991 constants:
+  Vp = 3, Vi = 11, Vg = 10, tp = 6, ti = 100, td = 36
+  E = 0.21, Gin = 216, Rm = 209, C1 = 300, a1 = 6.6
+  Ub = 72, C2 = 144, U0 = 4, Um = 94
+  beta = 1.772, alpha = 7.76, Rg = 180, kappa = 0.29, C5 = 7.5
+
+Initial conditions: Ip = 90, Ii = 180, G = 13000, h1 = 70, h2 = 70, h3 = 70
+
+Nonlinear reaction functions:
+  f1(G) = Rm / (1 + exp(-G/(Vg·C1) + a1))          — insulin secretion
+  f2(G) = Ub · (1 − exp(-G/(C2·Vg)))               — glucose utilization
+  f3(G) = G / (Vg · 100)                            — renal loss
+  f4(Ii) = U0 + (Um − U0) / (1 + exp(-β·ln(kIi) + α))  — insulin-dependent uptake
+  f5(h3) = Rg / (1 + exp(κ·h3/Vp − C5))            — hepatic glucose production
+
+ODE system:
+  dIp/dt = f1(G) − E·(Ip/Vp − Ii/Vi) − Ip/tp
+  dIi/dt = E·(Ip/Vp — Ii/Vi) − Ii/ti
+  dG/dt  = f5(h3) + Gin − f2(G) − f3(G)·f4(Ii)
+  dh1/dt = (3/td)·(Ip − h1)
+  dh2/dt = (3/td)·(h1 − h2)
+  dh3/dt = (3/td)·(h2 − h3)
+
+Time horizon: T = 720 min, 16 evaluation time points
+Domain: [0,1]³ with periodic BC, grid 30 × 30 × 30
+
+2.2 Neural Network Architecture — PINN_MLP
+--------------------------------------------
+Type:           Point-wise MLP with Fourier time encoding AND residual connections
+Width:          128 neurons per hidden layer
+Depth:          6 hidden layers (1 input projection + 5 residual blocks)
+Activation:     GELU
+Residual:       YES — pre-norm residual connections: h ← h + GELU(Linear(LayerNorm(h)))
+Layer Norm:     YES — LayerNorm applied BEFORE each hidden linear layer (pre-norm)
+
+Fourier Time Encoding:
+  n_harmonics = 16, T = 720.0 min
+  freqs = 2π × [1, 2, ..., 16] / T
+  Encoding: [sin(freq_k · t_phys), cos(freq_k · t_phys)] for k = 1..16
+  Input dimension: 4 (x,y,z,t_norm) + 2×16 (sin/cos) = 36
+
+Forward pass:
+  1. (B, 4, nx, ny, nz) → permute to (N, 4), N = B·nx·ny·nz
+  2. t_phys = t_norm × T → compute sin/cos Fourier features → concatenate → (N, 36)
+  3. h = GELU(input_proj(h))           — Linear(36, 128)
+  4. For each hidden block:
+       h = h + GELU(Linear(LayerNorm(h)))   — pre-norm residual block
+  5. output = Linear(128, 6)
+
+Output initialization:
+  output.bias initialized to normalized IC (SpeciesNorm applied to initial conditions)
+  output.weight multiplied by 0.01 → ensures model starts near IC
+
+2.3 Species Normalization (SpeciesNorm)
+----------------------------------------
+Fitted from ODE reference trajectory:
+  offset_i = min_t (traj_{t,i})
+  scale_i  = max(max_t(traj_{t,i}) − min_t(traj_{t,i}), 10⁻⁴)
+  normalized: x_norm = (x − offset) / scale
+  denormalized: x = x_norm × scale + offset
+
+2.4 Learnable PDE Coefficients (LearnablePDE)
+----------------------------------------------
+Reference diffusion: [0.010, 0.005, 0.020, 0.002, 0.002, 0.002]
+  (for Ip, Ii, G, h1, h2, h3 respectively)
+
+D_eff = D_ref × exp(2.0 × tanh(δ_diff))     — max_log = 2.0
+rate_scales = exp(2.0 × tanh(δ_rate))         — 6 learnable rate scales
+  (insul_secr, insul_deg, hepatic_glu, insul_dep_uptake, delay_input, delay_spare)
+
+Regularization: 0.5 × (mean(tanh(δ_diff)²) + mean(tanh(δ_rate)²))
+
+2.5 PDE Residual Computation
+------------------------------
+Time derivative: FINITE DIFFERENCE method (NOT autograd)
+  ∂u_norm/∂t ≈ (model(t + eps) − model(t)) / eps, where eps = 10⁻³
+  Physical time derivative: ∂u_phys/∂t = scale × ∂u_norm/∂t
+
+Spatial Laplacian: spectral (FFT) on periodic grid
+Residual: (∂u/∂t − D·∇²u − R(u)) / char_scale, squared mean
+PDE residual cap: pde_cap = 25.0
+
+2.6 Three-Arm Training Pipeline
+---------------------------------
+ARM A — Full PINN (inverse → forward → LBFGS → AdamW tail):
+  Stage A.1: Inverse — 400 steps, AdamW lr = 2×10⁻⁴
+    pde_weight = 0.15 (with warmup over first 80 steps)
+    ode_weight = 2.0 (MSE in normalized space)
+    ic_weight = 1.0
+    reg_weight = 1×10⁻⁵
+    weight_decay = 1×10⁻⁶, grad_clip = 0.5
+    Cosine annealing schedule
+    Time batch: 2 random time slices per step (plus always t = 0)
+
+  Stage A.2: Forward — 400 steps, AdamW
+    PDE coefficients FROZEN (freeze_pde = True)
+    pde_weight = 0.075 (= 0.15 × 0.5)
+    ode_weight = 0.5 (fwd_ode_w)
+    anchor_weight = 10.0 (anchored to Stage 1 trajectory)
+
+  Stage A.3: L-BFGS Refinement — 200 steps, lr = 5×10⁻⁵
+    max_iter = 5 per step, history_size = 20, strong_wolfe line search
+    Same loss components as inverse, all time points evaluated
+
+  Stage A.4: AdamW Tail — 120 steps, lr = 1×10⁻⁵
+    pde_weight = 0.075, ode_weight = 1.6 (= 2.0 × 0.8)
+    anchor_weight = 10.0 (anchored to LBFGS output)
+
+ARM B — PDE-only Forward:
+  Uses pde and rxn from Arm A but with FROZEN coefficients
+  pde_weight = 0.30 (= 0.15 × 2), ode_weight = 0.0
+  ic_weight = 5.0
+  Steps: max(fwd_steps, 400) = 400
+
+ARM C — ODE with Learned Rate Scales:
+  Directly solves the Sturis ODE using the 6 learned rate scales from Arm A's
+  LearnablePDE module (via scipy.integrate.solve_ivp with BDF/Radau).
+  No neural network involved — pure comparison baseline.
+
+
+
+################################################################################
+3. chao0/ — Chaos & Parametric Sensitivity Analysis
+################################################################################
+
+3.1 Model
+----------
+Same 10-species STAT5 + SOCS model as sum16, but using learned parameters
+from sum16 (Boehm base × sum16 learned scales).
+
+Key modification: total_stat5 = 1.0 (normalized, SOCS feedback active)
+
+No neural network is trained in chao0 — this is a pure numerical analysis
+using classical ODE solvers (scipy Radau/BDF).
+
+3.2 Sum16 Learned Scale Factors (used as base parameters)
+-----------------------------------------------------------
+Phosphorylation: s_phos_aa = 0.800, s_phos_ab = 0.892, s_phos_bb = 1.774
+Nuclear import:  s_imp_aa = 0.957, s_imp_ab = 1.165, s_imp_bb = 0.956
+Nuclear export:  s_exp_aa = 0.155, s_exp_ab = 0.808, s_exp_bb = 0.155
+Epo decay:       s_epo_decay = 0.865
+Cytosolic dephos: s_dephos_aa = 1.400, s_dephos_ab = 0.926, s_dephos_bb = 1.200
+Nuclear dephos:  s_nuc_dephos_aa = 1.195, s_nuc_dephos_ab = 0.870, s_nuc_dephos_bb = 1.096
+JAK dynamics:    s_jak_act = 0.877, s_jak_deact = 1.124
+SOCS feedback:   s_socs_ind = 0.903, s_socs_dec = 1.002, s_socs_inh = 1.063
+
+Sum16 learned diffusion coefficients:
+  D_nucpApA = 0.000859,  D_pApA = 0.009978,     D_STAT5A = 0.026409
+  D_pApB = 0.010016,     D_nucpApB = 0.000881,   D_STAT5B = 0.024892
+  D_nucpBpB = 0.000859,  D_pBpB = 0.009969
+  D_RJ_active = 0.001758, D_SOCS = 0.001927
+
+Initial conditions: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0.02]
+  (nucpApA, pApA, STAT5A, pApB, nucpApB, STAT5B, nucpBpB, pBpB, RJ, SOCS)
+
+3.3 Analysis Methods (No Neural Network Training)
+---------------------------------------------------
+(A) Baseline ODE Trajectory
+    T = 4800 min, 4000 evaluation points
+    Solver: scipy Radau, rtol = 10⁻¹⁰, atol = 10⁻¹², max_step = 0.5
+
+(B) Parameter Perturbation Study
+    5 key parameters × 6 perturbation levels (δ ∈ {±0.1%, ±1%, ±5%}):
+      P1: k_phos — phosphorylation rate (signal amplification)
+      P2: k_socs_inhibition — SOCS→JAK negative feedback
+      P3: k_jak_activation — EPO→JAK positive feedback
+      P4: k_exp_homo — nuclear export (delay control)
+      P5: k_nuc_dephos_homo — nuclear dephosphorylation (signal termination)
+    Divergence: d(t) = ||y_base(t) − y_pert(t)||₂
+    Exponential growth fit: d(t) ≈ d₀ exp(λt) on first half of trajectory
+
+(C) Lyapunov Exponent — Benettin Renormalization
+    8 random tangent vectors of magnitude 10⁻⁸
+    T = 4800 min, n_renorm = max(50, T/24) = 200 renormalization steps
+    Segment length = T / n_renorm = 24 min
+    Solver per segment: Radau, rtol = 10⁻¹¹, atol = 10⁻¹³, max_step = 0.2
+    λ_max = (1/T) Σ log(||δ_after|| / ||δ₀||)
+
+(D) Bifurcation Scan
+    Parameter: k_socs_inhibition × [0.2, 8.0], 80 equispaced multiplier values
+    Record min/max of late-time (last 20%) species: STAT5A, RJ_active, SOCS
+    Solver: Radau, rtol = 10⁻¹⁰, atol = 10⁻¹², max_step = 1.0
+
+(E) 1-D PDE Simulation (Method of Lines)
+    Grid: Nx = 128 spectral points on [0, 1] with periodic BC
+    Laplacian: FFT-based spectral differentiation
+    T_pde = 600 min
+    Solver: Radau, rtol = 10⁻⁶, atol = 10⁻⁸
+    Two runs: baseline vs k_socs_inhibition +5%
+    Initial field: IC ⊗ 1_Nx + 10⁻³ × randn(NS, Nx), clipped ≥ 0
+
+(F) Multi-Parameter Simultaneous Perturbation
+    All 5 parameters perturbed +1% simultaneously
+    Compares interaction effects vs single-parameter perturbation
+
+
+
+################################################################################
+4. chao1/ — Chaos Reduction via PINN + Sparse Data
+################################################################################
+
+4.1 Objective
+--------------
+Prove that a trajectory-fitting PINN combined with sparse baseline ODE data
+can reduce chaotic divergence caused by parameter perturbation.
+
+4.2 Neural Network Architecture — TrajectoryPINN
+--------------------------------------------------
+Type:           MLP with Fourier time encoding (1-D temporal only, no spatial)
+Input:          1 + 2×n_freq = 17 dimensions
+                [t/T, sin(2πk·t/T), cos(2πk·t/T)] for k = 1..8
+Output:         10 (one per species)
+Hidden layers:  4 layers, each 128 neurons
+Activation:     Tanh (NOT GELU — different from sum16/uem0)
+Architecture:   Plain sequential MLP (no residual connections, no LayerNorm)
+
+Forward pass:
+  1. Input t → encode: s = t/T, [sin(2πk·s), cos(2πk·s)] → (N, 17)
+  2. Linear(17, 128) → Tanh
+  3. Linear(128, 128) → Tanh  (×3 more layers)
+  4. Linear(128, 10) → output
+
+Output initialization:
+  output.bias = IC vector [0, 0, 1, 0, 0, 1, 0, 0, 1, 0.02]
+  output.weight = 0 (zero-initialized)
+  → PINN starts by predicting IC at all times
+
+4.3 Model Constants (Same as chao0)
+-------------------------------------
+10-species STAT5 + SOCS model with sum16 learned parameters.
+T = 2400 min, 2000 evaluation points.
+IC = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0.02]
+
+5 perturbed parameters (same keys as chao0):
+  k_phos, k_socs_inhibition, k_jak_activation, k_socs_induction, k_nuc_dephos_homo
+
+Perturbation deltas: {+5%, +20%}
+Sparse data levels: n_data ∈ {8, 16, 32, 64} points from baseline trajectory
+
+4.4 Two-Phase PINN Training
+------------------------------
+For EACH combination of (parameter, delta, n_data), a fresh TrajectoryPINN is
+instantiated and trained:
+
+PHASE 1 — Warmstart (fitting perturbed ODE trajectory):
+  Purpose: rapidly fit the PERTURBED trajectory so PINN sits on it
+  Data: n_dense_warmstart = 200 equispaced points from perturbed ODE
+  Optimizer: Adam, lr = 2×10⁻³
+  Steps: 1000
+  Scheduler: CosineAnnealingLR (eta_min = lr × 0.1)
+  Loss: MSE( pinn(t), y_perturbed(t) )
+  Gradient clipping: 1.0
+  Logging: every 250 steps
+
+PHASE 2 — Fine-tuning (sparse baseline data + trajectory regularization):
+  Purpose: pull PINN from perturbed trajectory toward baseline at sparse data points
+  Optimizer: Adam, lr = 5×10⁻⁴
+  Steps: 2000
+  Scheduler: CosineAnnealingLR (eta_min = lr × 0.01)
+  Gradient clipping: 1.0
+  Logging: every 500 steps
+
+  Loss = w_phys × L_pert + w_data × L_data + w_ic × L_ic
+
+  Loss components:
+    L_pert  (trajectory regularization):
+      MSE(pinn(t_dense), y_perturbed(t_dense))
+      Purpose: keep PINN close to perturbed ODE at dense points (smooth interpolation)
+      Weight: w_phys = 1.0
+
+    L_data  (sparse baseline supervision):
+      MSE(pinn(t_sparse), y_baseline(t_sparse)) × n_data
+      Purpose: pull toward true baseline at observed time points
+      Multiplied by n_data so more data pts → stronger pull
+      Weight: w_data = 5.0
+
+    L_ic    (initial condition):
+      MSE(pinn(0), IC)
+      Weight: w_ic = 100.0
+
+Key insight: After warmstart, PINN sits on the perturbed trajectory.
+Fine-tuning applies small corrections at sparse baseline data points,
+progressively pulling the solution toward the true baseline while
+trajectory regularization prevents wild oscillations between data points.
+
+4.5 Experiment Structure
+--------------------------
+Total experiments: 5 parameters × 2 deltas × (1 ODE + 4 PINN) = 50 trials
+
+For each (parameter, delta):
+  1. Solve perturbed ODE → d_ODE(t) = ||y_base(t) − y_pert(t)||₂
+  2. For each n_data ∈ {8, 16, 32, 64}:
+     a. Sample n_data equispaced points from baseline trajectory
+     b. Train TrajectoryPINN (phase 1 + phase 2)
+     c. Evaluate: d_PINN(t) = ||y_base(t) − y_PINN(t)||₂
+     d. Compute reduction: r = 1 − d_PINN / d_ODE
+
+4.6 Quantitative Metrics
+--------------------------
+  reduction_final = 1 − d_PINN(T) / d_ODE(T)
+  reduction_max   = 1 − max(d_PINN) / max(d_ODE)
+  reduction_mean  = 1 − mean(d_PINN) / mean(d_ODE)
+
+
+
+################################################################################
+5. Summary Comparison Table
+################################################################################
+
++-------------------+----------------+----------------+----------------+
+|                   | sum16          | uem0           | chao1          |
++-------------------+----------------+----------------+----------------+
+| Model             | 10-sp STAT5    | 6-sp Sturis    | 10-sp STAT5    |
+| Domain            | 3D 30³ PDE     | 3D 30³ PDE     | 1D temporal    |
+| NN Type           | PointwiseMLP3d | PINN_MLP       | TrajectoryPINN |
+| Width             | 128            | 128            | 128            |
+| Depth             | 8              | 6              | 4              |
+| Activation        | GELU           | GELU           | Tanh           |
+| Residual Conn     | No             | Yes (pre-norm) | No             |
+| LayerNorm         | No             | Yes            | No             |
+| Fourier Encoding  | No             | Yes (16 harm)  | Yes (8 freq)   |
+| Input Dim         | 4              | 36 (4+32)      | 17 (1+16)      |
+| Output Dim        | 10             | 6              | 10             |
+| PDE Loss          | Spectral FFT   | Spectral FFT   | N/A            |
+| Time Derivative   | Autograd       | Finite diff    | N/A            |
+| Total Stages      | 4 (inv+fwd+    | 4 (inv+fwd+    | 2 (warmstart+  |
+|                   |  LBFGS+AdamW)  |  LBFGS+tail)   |  finetune)     |
+| Total Steps       | 960            | 1120           | 3000           |
+| Primary Optimizer | Adam→LBFGS→    | AdamW→LBFGS    | Adam           |
+|                   | AdamW          |                |                |
+| Seed              | 42             | (not fixed)    | 42             |
++-------------------+----------------+----------------+----------------+
+
+(chao0 does not train any neural network — it is a pure numerical analysis.)
+
+================================================================================
+END OF DESCRIPTION
+================================================================================

@@ -1,0 +1,469 @@
+% ref.tex — Literature-sourced parameters and data used in sum16/, uem0/, chao0/, chao1/
+% Generated for pinn-bio project
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue}
+
+\title{Literature-Sourced Parameters and Data\\in the PINN-Bio Project}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Overview}
+
+This document catalogues all parameters and data in the four experimental directories
+(\texttt{sum16/}, \texttt{uem0/}, \texttt{chao0/}, \texttt{chao1/}) that originate from
+published scientific literature. For each parameter set we provide (i)~the exact numerical
+values as used in our code, (ii)~the source publication, and (iii)~a brief description of
+the biological or methodological context. Parameters that are newly introduced in this work
+(i.e., not taken from any publication) are listed separately in Section~\ref{sec:new}.
+
+%=============================================================================
+\section{JAK-STAT5 Signaling Model (sum16/, chao0/, chao1/)}
+\label{sec:stat5}
+%=============================================================================
+
+\subsection{Source Publication}
+
+The core 8-species ODE model of JAK-STAT5 signaling was established by Boehm et al.~\cite{boehm2014identification}.
+The model describes isoform-specific (STAT5A vs.\ STAT5B) phosphorylation, dimerisation,
+nucleocytoplasmic shuttling, and dephosphorylation, calibrated against quantitative mass
+spectrometry data in BaF3-EpoR cells stimulated with erythropoietin (EPO).
+
+Earlier experimental groundwork for the STAT5 nucleocytoplasmic cycling dynamics was
+laid by Swameye et al.~\cite{swameye2003identification}, who identified the cycling
+mechanism through data-based modeling of the JAK2/STAT5 pathway.
+
+\subsection{Boehm 2014 Kinetic Rate Constants}
+
+Table~\ref{tab:boehm} lists the seven kinetic constants and two system-level parameters
+taken directly from the supplementary material of Boehm et al.~\cite{boehm2014identification}.
+These values serve as the \emph{base} rate constants in \texttt{sum16/sum0.py},
+\texttt{chao0/chao0.py}, and \texttt{chao1/chao1.py}; the PINN learns multiplicative
+scale factors that perturb them.
+
+\begin{table}[htbp]
+\centering
+\caption{Boehm 2014 literature rate constants used in sum16/, chao0/, chao1/.}
+\label{tab:boehm}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Parameter} & \textbf{Value} & \textbf{Meaning} \\
+\midrule
+\texttt{k\_phos}          & $1.57676469913504 \times 10^{4}$  & Phosphorylation rate constant \\
+\texttt{phos\_prefactor}  & $1.25 \times 10^{-7}$             & Phosphorylation mass-action prefactor \\
+\texttt{k\_imp\_homo}     & $9.68076817909446 \times 10^{4}$  & Nuclear import rate (homodimers) \\
+\texttt{k\_imp\_hetero}   & $0.0163701561812467$              & Nuclear import rate (heterodimers) \\
+\texttt{k\_exp\_homo}     & $0.0061723799618614$              & Nuclear export rate (homodimers) \\
+\texttt{k\_exp\_hetero}   & $1.00097114635938 \times 10^{-5}$ & Nuclear export rate (heterodimers) \\
+\texttt{epo\_degradation} & $0.0269765368088175$              & EPO ligand degradation rate \\
+\texttt{total\_stat5}     & $207.6$                           & Total STAT5 protein concentration \\
+\texttt{ratio}            & $0.693$                           & STAT5A / total STAT5 ratio \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Observable species.}
+The Boehm model defines 8 observable STAT5 species, each corresponding to a measurable
+phosphorylation/localisation state:
+\begin{center}
+\texttt{nucpApA}, \texttt{pApA}, \texttt{STAT5A}, \texttt{pApB},
+\texttt{nucpApB}, \texttt{STAT5B}, \texttt{nucpBpB}, \texttt{pBpB}.
+\end{center}
+
+\paragraph{Initial conditions.}
+The normalised initial conditions used in \texttt{chao0/} and \texttt{chao1/} are
+$\mathrm{STAT5A}(0) = \mathrm{STAT5B}(0) = 1.0$ with all phosphorylated forms at
+zero. In \texttt{sum16/}, the initial state is scaled by \texttt{total\_stat5} as
+specified by the Boehm formulation.
+
+\paragraph{Usage.}
+In \texttt{sum16/sum0.py}, these constants define the ``Boehm loss'' reference
+trajectory against which the PINN-learned solution is compared. The
+\texttt{LearnablePDECoefficients} module in \texttt{stat5\_rd\_3d\_pinn\_vs\_ode.py}
+initialises 21 multiplicative scale factors at $1.0$ and learns deviations from
+the Boehm base values.
+
+%=============================================================================
+\subsection{Sum16 Learned Scale Factors (Used in chao0/ and chao1/)}
+\label{sec:sum16scales}
+
+The 21 scale factors listed below were learned by the sum16 inverse PINN and are
+\emph{outputs of our model}, not literature values. However, they are used as
+\emph{fixed inputs} in chao0/ and chao1/ to define the ``sum16 learned'' parameter
+regime. The effective rate constant is computed as
+$k_\mathrm{eff} = k_\mathrm{Boehm} \times s_\mathrm{learned}$.
+
+\begin{longtable}{@{}llr@{}}
+\toprule
+\textbf{Scale factor} & \textbf{Corresponding Boehm parameter} & \textbf{Learned value} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Scale factor} & \textbf{Corresponding Boehm parameter} & \textbf{Learned value} \\
+\midrule
+\endhead
+\texttt{s\_phos\_aa}       & \texttt{k\_phos} (AA channel)      & 0.80040365 \\
+\texttt{s\_phos\_ab}       & \texttt{k\_phos} (AB channel)      & 0.89234996 \\
+\texttt{s\_phos\_bb}       & \texttt{k\_phos} (BB channel)      & 1.77442193 \\
+\texttt{s\_imp\_aa}        & \texttt{k\_imp\_homo}              & 0.95702255 \\
+\texttt{s\_imp\_ab}        & \texttt{k\_imp\_hetero}            & 1.16532362 \\
+\texttt{s\_imp\_bb}        & \texttt{k\_imp\_homo}              & 0.95583892 \\
+\texttt{s\_exp\_aa}        & \texttt{k\_exp\_homo}              & 0.15498252 \\
+\texttt{s\_exp\_ab}        & \texttt{k\_exp\_hetero}            & 0.80826837 \\
+\texttt{s\_exp\_bb}        & \texttt{k\_exp\_homo}              & 0.15478498 \\
+\texttt{s\_epo\_decay}     & \texttt{epo\_degradation}          & 0.86526328 \\
+\texttt{s\_dephos\_aa}     & \texttt{k\_dephos\_homo}           & 1.39994693 \\
+\texttt{s\_dephos\_ab}     & \texttt{k\_dephos\_hetero}         & 0.92630845 \\
+\texttt{s\_dephos\_bb}     & \texttt{k\_dephos\_homo}           & 1.19994390 \\
+\texttt{s\_nuc\_dephos\_aa}& \texttt{k\_nuc\_dephos\_homo}      & 1.19496799 \\
+\texttt{s\_nuc\_dephos\_ab}& \texttt{k\_nuc\_dephos\_hetero}    & 0.86977655 \\
+\texttt{s\_nuc\_dephos\_bb}& \texttt{k\_nuc\_dephos\_homo}      & 1.09566534 \\
+\texttt{s\_jak\_act}       & \texttt{k\_jak\_activation}        & 0.87668091 \\
+\texttt{s\_jak\_deact}     & \texttt{k\_jak\_deactivation}      & 1.12412798 \\
+\texttt{s\_socs\_ind}      & \texttt{k\_socs\_induction}        & 0.90307045 \\
+\texttt{s\_socs\_dec}      & \texttt{k\_socs\_decay}            & 1.00168228 \\
+\texttt{s\_socs\_inh}      & \texttt{k\_socs\_inhibition}       & 1.06303287 \\
+\bottomrule
+\end{longtable}
+
+%=============================================================================
+\section{Ultradian Endocrine Model (uem0/)}
+\label{sec:sturis}
+%=============================================================================
+
+\subsection{Source Publication}
+
+The 6-ODE ultradian endocrine model was developed by Sturis et al.~\cite{sturis1991computer}
+to explain the oscillatory dynamics of insulin secretion and glucose regulation observed
+on timescales of 80--150 minutes. The model consists of three physiological compartments
+(plasma insulin $I_p$, remote/interstitial insulin $I_i$, plasma glucose $G$) plus a
+three-stage delay chain ($h_1$, $h_2$, $h_3$) representing hepatic glucose production
+regulation.
+
+\subsection{Sturis 1991 Model Parameters}
+
+All 20 physiological constants are taken verbatim from Table~1 and the text of
+Sturis et al.~\cite{sturis1991computer}. They are encoded in the \texttt{STURIS}
+dictionary in \texttt{uem0/sum0.py}.
+
+\begin{table}[htbp]
+\centering
+\caption{Sturis 1991 model parameters used in uem0/.}
+\label{tab:sturis}
+\begin{tabular}{@{}llrl@{}}
+\toprule
+\textbf{Parameter} & \textbf{Value} & \textbf{Unit} & \textbf{Meaning} \\
+\midrule
+$V_p$      & 3       & L      & Plasma insulin distribution volume \\
+$V_i$      & 11      & L      & Interstitial insulin distribution volume \\
+$V_g$      & 10      & L      & Glucose distribution volume \\
+$t_p$      & 6       & min    & Plasma insulin degradation time constant \\
+$t_i$      & 100     & min    & Remote insulin degradation time constant \\
+$t_d$      & 36      & min    & Delay time for hepatic glucose production \\
+$E$        & 0.21    & L/min  & Insulin exchange rate between compartments \\
+$G_{in}$   & 216     & mg/min & Exogenous glucose infusion rate \\
+$R_m$      & 209     & mU/min & Maximum insulin secretion rate \\
+$C_1$      & 300     & mg/L   & Insulin secretion sigmoid half-range \\
+$a_1$      & 6.6     & ---    & Insulin secretion sigmoid shape parameter \\
+$U_b$      & 72      & mg/min & Basal glucose uptake rate \\
+$C_2$      & 144     & mg/L   & Basal glucose uptake scaling \\
+$U_0$      & 4       & mg/min & Minimum insulin-dependent uptake \\
+$U_m$      & 94      & mg/min & Maximum insulin-dependent uptake \\
+$\beta$    & 1.772   & ---    & Insulin-dependent uptake sigmoid slope \\
+$\alpha$   & 7.76    & ---    & Insulin-dependent uptake sigmoid offset \\
+$R_g$      & 180     & mg/min & Maximum hepatic glucose production rate \\
+$\kappa$   & 0.29    & ---    & Hepatic glucose production sigmoid slope \\
+$C_5$      & 7.5     & ---    & Hepatic glucose production sigmoid offset \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Sturis 1991 Initial Conditions}
+
+The default initial conditions are also taken from Sturis et al.~\cite{sturis1991computer}
+and correspond to a quasi-steady-state configuration:
+
+\begin{table}[htbp]
+\centering
+\caption{Initial conditions from Sturis 1991.}
+\label{tab:sturis_ic}
+\begin{tabular}{@{}lrl@{}}
+\toprule
+\textbf{Variable} & \textbf{Value} & \textbf{Unit / Description} \\
+\midrule
+$I_p(0)$ & 90    & mU (plasma insulin) \\
+$I_i(0)$ & 180   & mU (remote insulin) \\
+$G(0)$   & 13000 & mg (plasma glucose) \\
+$h_1(0)$ & 70    & mU (delay chain stage 1) \\
+$h_2(0)$ & 70    & mU (delay chain stage 2) \\
+$h_3(0)$ & 70    & mU (delay chain stage 3) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Nonlinear Functional Forms}
+
+The five nonlinear functions $f_1$--$f_5$ in the ODE system are defined exactly as in
+Sturis et al.~\cite{sturis1991computer}:
+\begin{align}
+  f_1(G) &= \frac{R_m}{1 + \exp\!\left(-G/(V_g C_1) + a_1\right)}, \label{eq:f1}\\[4pt]
+  f_2(G) &= U_b\left(1 - \exp\!\left(-G/(C_2 V_g)\right)\right), \label{eq:f2}\\[4pt]
+  f_3(G) &= \frac{G}{100\,V_g}, \label{eq:f3}\\[4pt]
+  f_4(I_i) &= U_0 + \frac{U_m - U_0}{1 + \exp\!\left(-\beta\ln\!\left(\frac{I_i}{V_i} + \frac{I_i}{E\,t_i}\right) + \alpha\right)}, \label{eq:f4}\\[4pt]
+  f_5(h_3) &= \frac{R_g}{1 + \exp\!\left(\kappa\,h_3/V_p - C_5\right)}. \label{eq:f5}
+\end{align}
+
+\subsection{Reference Diffusion Coefficients (uem0/)}
+
+The reference diffusion coefficients for the 6-species Sturis model are \emph{not}
+taken from the literature (since the original model is purely temporal ODEs). They are
+design choices in this work:
+
+\begin{center}
+\begin{tabular}{@{}lcl@{}}
+\toprule
+\textbf{Species} & \textbf{$D_\mathrm{ref}$} & \textbf{Note} \\
+\midrule
+$I_p$  & 0.010 & Plasma insulin (higher mobility) \\
+$I_i$  & 0.005 & Interstitial insulin \\
+$G$    & 0.020 & Plasma glucose (highest mobility) \\
+$h_1$  & 0.002 & Delay chain (low mobility) \\
+$h_2$  & 0.002 & Delay chain (low mobility) \\
+$h_3$  & 0.002 & Delay chain (low mobility) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+%=============================================================================
+\section{Chaos Analysis Methods (chao0/)}
+\label{sec:chaos}
+%=============================================================================
+
+\subsection{Lyapunov Exponent Computation}
+
+The maximal Lyapunov exponent $\lambda_{\max}$ in \texttt{chao0/chao0.py} is estimated
+using the Benettin renormalisation algorithm~\cite{benettin1980lyapunov}. The procedure is:
+
+\begin{enumerate}
+\item Choose a reference trajectory $\mathbf{u}(t)$ and a perturbed trajectory
+      $\tilde{\mathbf{u}}(t) = \mathbf{u}(t) + \delta\mathbf{u}(t)$ with
+      $\|\delta\mathbf{u}(0)\| = \delta_0$.
+\item Integrate both trajectories over a renormalisation interval $\Delta T = T/n_{\mathrm{renorm}}$.
+\item At each renormalisation step $k$:
+      \[
+        d_k = \|\tilde{\mathbf{u}}(t_k) - \mathbf{u}(t_k)\|, \qquad
+        \tilde{\mathbf{u}}(t_k) \leftarrow \mathbf{u}(t_k) + \delta_0\,
+        \frac{\tilde{\mathbf{u}}(t_k) - \mathbf{u}(t_k)}{d_k}.
+      \]
+\item The maximal Lyapunov exponent is
+      \[
+        \lambda_{\max} = \frac{1}{T}\sum_{k=1}^{n_{\mathrm{renorm}}}\ln\!\left(\frac{d_k}{\delta_0}\right).
+      \]
+\end{enumerate}
+
+This method was introduced by Benettin et al.~\cite{benettin1980lyapunov} and is the
+standard approach for computing Lyapunov exponents in continuous-time dynamical systems.
+
+\subsection{Perturbation Parameters (chao0/)}
+
+The five parameters selected for perturbation analysis (Table~\ref{tab:perturb}) were
+chosen to span the key feedback loops in the extended JAK-STAT5 model:
+
+\begin{table}[htbp]
+\centering
+\caption{Parameters selected for perturbation analysis in chao0/ and chao1/.}
+\label{tab:perturb}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Parameter} & \textbf{Role} & \textbf{Feedback loop} \\
+\midrule
+\texttt{k\_phos}              & Signal amplification      & Phosphorylation cascade \\
+\texttt{k\_socs\_inhibition}  & SOCS$\to$JAK inhibition   & Negative feedback \\
+\texttt{k\_jak\_activation}   & EPO$\to$JAK activation    & Positive feedback \\
+\texttt{k\_exp\_homo}         & Nuclear export             & Delay / oscillation control \\
+\texttt{k\_nuc\_dephos\_homo} & Nuclear dephosphorylation  & Signal termination \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In \texttt{chao0/}, perturbation magnitudes are scanned over $\delta \in \{\pm0.1\%,\;\pm1\%,\;\pm5\%\}$.
+In \texttt{chao1/}, the perturbation levels are $\{+5\%,\;+20\%\}$ and the fifth
+parameter is replaced by \texttt{k\_socs\_induction}.
+
+%=============================================================================
+\section{PINN Methodology}
+\label{sec:pinn}
+%=============================================================================
+
+The physics-informed neural network (PINN) framework used throughout all four directories
+follows the formulation of Raissi, Perdikaris, and Karniadakis~\cite{raissi2019physics}.
+The core idea is to train a neural network $\hat{\mathbf{u}}_\theta(\mathbf{x},t)$ by
+minimising a composite loss that includes both physics residuals and data-fitting terms:
+\[
+  \mathcal{L} = \lambda_\mathrm{PDE}\,\mathcal{L}_\mathrm{PDE}
+              + \lambda_\mathrm{data}\,\mathcal{L}_\mathrm{data}
+              + \lambda_\mathrm{IC}\,\mathcal{L}_\mathrm{IC}.
+\]
+
+A broader perspective on physics-informed machine learning is provided by
+Karniadakis et al.~\cite{karniadakis2021physics}.
+
+%=============================================================================
+\section{Parameters Introduced in This Work}
+\label{sec:new}
+%=============================================================================
+
+The following parameters are \emph{not} sourced from any published literature. They are
+extensions introduced in this work to incorporate JAK receptor activation and SOCS
+negative-feedback dynamics into the Boehm 2014 model, forming the 10-species extended
+system with 2 hidden species ($\mathrm{RJ\_active}$, $\mathrm{SOCS}$).
+
+\subsection{Extended Kinetic Constants}
+
+\begin{table}[htbp]
+\centering
+\caption{Newly introduced kinetic constants (not from literature).}
+\label{tab:new_kinetics}
+\begin{tabular}{@{}lrl@{}}
+\toprule
+\textbf{Parameter} & \textbf{Value} & \textbf{Meaning} \\
+\midrule
+\texttt{k\_dephos\_homo}       & 0.08 & Cytosolic dephosphorylation (homodimers) \\
+\texttt{k\_dephos\_hetero}     & 0.06 & Cytosolic dephosphorylation (heterodimers) \\
+\texttt{k\_nuc\_dephos\_homo}  & 0.12 & Nuclear dephosphorylation (homodimers) \\
+\texttt{k\_nuc\_dephos\_hetero}& 0.10 & Nuclear dephosphorylation (heterodimers) \\
+\texttt{k\_jak\_activation}    & 1.50 & JAK receptor activation rate (by EPO) \\
+\texttt{k\_jak\_deactivation}  & 0.20 & JAK receptor deactivation rate \\
+\texttt{k\_socs\_induction}    & 2.00 & SOCS induction rate (by nuclear dimers) \\
+\texttt{k\_socs\_decay}        & 0.08 & SOCS degradation rate \\
+\texttt{k\_socs\_inhibition}   & 0.80 & SOCS inhibition of JAK (mass-action) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+These values were chosen based on biological plausibility informed by qualitative
+understanding of SOCS feedback kinetics from Yoshimura et al.~\cite{yoshimura2007socs}
+and Alexander and Hilton~\cite{alexander2004suppressors}, but the specific numerical
+values are design choices of this work.
+
+\subsection{Diffusion Coefficients (sum16/)}
+
+All 10 reference diffusion coefficients for the JAK-STAT5 model are design choices
+(the original Boehm model is a purely temporal ODE system with no spatial component):
+
+\begin{center}
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Species} & \textbf{$D_\mathrm{ref}$} \\
+\midrule
+nucpApA    & 0.001 \\
+pApA       & 0.010 \\
+STAT5A     & 0.030 \\
+pApB       & 0.012 \\
+nucpApB    & 0.001 \\
+STAT5B     & 0.028 \\
+nucpBpB    & 0.001 \\
+pBpB       & 0.010 \\
+RJ\_active & 0.002 \\
+SOCS       & 0.002 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+%=============================================================================
+\section{Summary of Literature Sources by Directory}
+\label{sec:summary}
+%=============================================================================
+
+\begin{table}[htbp]
+\centering
+\caption{Mapping of literature sources to experimental directories.}
+\label{tab:summary}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Literature source} & \textbf{sum16/} & \textbf{chao0/, chao1/} & \textbf{uem0/} \\
+\midrule
+Boehm et al.\ 2014~\cite{boehm2014identification}
+    & \checkmark & \checkmark & --- \\
+Sturis et al.\ 1991~\cite{sturis1991computer}
+    & --- & --- & \checkmark \\
+Benettin et al.\ 1980~\cite{benettin1980lyapunov}
+    & --- & \checkmark (chao0) & --- \\
+Raissi et al.\ 2019~\cite{raissi2019physics}
+    & \checkmark & \checkmark & \checkmark \\
+Swameye et al.\ 2003~\cite{swameye2003identification}
+    & \checkmark & \checkmark & --- \\
+Yoshimura et al.\ 2007~\cite{yoshimura2007socs}
+    & \checkmark & \checkmark & --- \\
+Alexander \& Hilton 2004~\cite{alexander2004suppressors}
+    & \checkmark & \checkmark & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=============================================================================
+% BIBLIOGRAPHY
+%=============================================================================
+\begin{thebibliography}{10}
+
+\bibitem{boehm2014identification}
+Boehm ME, Hahn B, Deuflhard P, Timmer J, et al.
+\newblock Identification of isoform-specific dynamics in phosphorylation-dependent
+STAT5 dimerization by quantitative mass spectrometry and mathematical modeling.
+\newblock \emph{Journal of Proteome Research}. 2014;13(12):5685--5694.
+
+\bibitem{sturis1991computer}
+Sturis J, Polonsky KS, Mosekilde E, Van Cauter E.
+\newblock Computer model for mechanisms underlying ultradian oscillations of
+insulin and glucose.
+\newblock \emph{American Journal of Physiology--Endocrinology and Metabolism}.
+1991;260(5):E801--E809.
+
+\bibitem{raissi2019physics}
+Raissi M, Perdikaris P, Karniadakis GE.
+\newblock Physics-informed neural networks: A deep learning framework for solving
+forward and inverse problems involving nonlinear partial differential equations.
+\newblock \emph{Journal of Computational Physics}. 2019;378:686--707.
+
+\bibitem{karniadakis2021physics}
+Karniadakis GE, Kevrekidis IG, Lu L, Perdikaris P, Wang S, Yang L.
+\newblock Physics-informed machine learning.
+\newblock \emph{Nature Reviews Physics}. 2021;3(6):422--440.
+
+\bibitem{benettin1980lyapunov}
+Benettin G, Galgani L, Giorgilli A, Strelcyn JM.
+\newblock Lyapunov characteristic exponents for smooth dynamical systems and for
+Hamiltonian systems; a method for computing all of them.
+\newblock \emph{Meccanica}. 1980;15(1):9--20.
+
+\bibitem{swameye2003identification}
+Swameye I, M{\"u}ller TG, Timmer J, Sandra O, Klingm{\"u}ller U.
+\newblock Identification of nucleocytoplasmic cycling as a remote sensor in
+cellular signaling by databased modeling.
+\newblock \emph{Proceedings of the National Academy of Sciences}.
+2003;100(3):1028--1033.
+
+\bibitem{yoshimura2007socs}
+Yoshimura A, Naka T, Kubo M.
+\newblock SOCS proteins, cytokine signalling and immune regulation.
+\newblock \emph{Nature Reviews Immunology}. 2007;7(6):454--465.
+
+\bibitem{alexander2004suppressors}
+Alexander WS, Hilton DJ.
+\newblock The role of suppressors of cytokine signaling (SOCS) proteins in
+regulation of the immune response.
+\newblock \emph{Annual Review of Immunology}. 2004;22:503--529.
+
+\end{thebibliography}
+
+\end{document}
